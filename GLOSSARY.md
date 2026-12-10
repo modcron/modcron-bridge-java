@@ -22,6 +22,14 @@ _Avoid_: registration, binding
 one-time token and the maker's key fingerprint. Valid 10 minutes, usable once.
 _Avoid_: invite, token (the token is one part of it)
 
+**Maker** — The side that makes a pairing code. The **paster** is the side it is pasted into. Either may be the
+listening side. Making or pasting a code ends that side's earlier pairing.
+_Avoid_: issuer, consumer
+
+**Fingerprint** — A short text naming a side's public key (26 characters), carried in a pairing code so the paster
+can check it reached the maker and not someone in between.
+_Avoid_: key id, thumbprint
+
 **Offer** — What a side tells the other it takes (calls and messages it accepts) and sends (events), each with a name,
 a description and an example. Sent after every connect and whenever it changes.
 _Avoid_: manifest, schema, capabilities
@@ -34,16 +42,8 @@ _Avoid_: notification, webhook
 then is withdrawn, never delivered late.
 _Avoid_: request (in prose), RPC
 
-**Handler** — App code that takes a message sent to one of the app's names (`@BridgeHandler`); its return value is
-the answer to a call.
+**Withdraw** — What a caller does with a call it has had no acknowledgement for when its time is up: it tells the
+other side, which then never hands the call on.
+_Avoid_: cancel, abort
 
-**Acknowledgement** — The receiving side's word that it has taken a message (or why not: busy, nothing takes this
-name, too large, refused). A message is sent again until acknowledged.
-_Avoid_: receipt, confirmation
-
-**Outbox** — The app's queue of messages not yet acknowledged, on disk, bounded. On a Modcron server the same role is
-played by the sending node's inbox.
-_Avoid_: queue (alone), buffer
-
-**Message id** — Every message's unique id. A side remembers the ids it took for 24 hours and acknowledges a repeat
-without taking it again.
+**Handler** — App code that takes a message sent to one of the app's names (`@B

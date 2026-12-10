@@ -1,7 +1,10 @@
 # Modcron Bridge protocol, version 1 (draft)
 
 **Status: draft.** Frozen as version 1 at the first release; until then it may change without a version bump.
-After that, every change to a frame, a field or a rule here raises the version.
+After that, every change to a frame, a field or a rule here raises the version, except the parts marked
+**frozen**, which never change, so that sides of any two versions can always tell each other so in words.
+
+The words _must_, _must not_ and _may_ are used as in RFC 2119.
 
 ## Roles
 
@@ -15,86 +18,124 @@ so it may sit behind NAT or a firewall; the listening side needs one address the
 ## Keys and pairing
 
 Each side has a long-lived **X25519 key pair** per pairing, made when the pairing is made and kept with its
-secrets. Its **fingerprint** is the first 16 bytes of SHA-256 of the public key, as base32 without padding.
+secrets. Its **fingerprint** is the first 16 bytes of SHA-256 of the 32-byte public key, as base32 (RFC 4648
+alphabet, upper case) without padding: 26 characters.
 
-**Pairing code:** one side (the **maker**) makes it; a person pastes it into the other side once. It is the text
-`mcb1:` followed by base64url (no padding) of the JSON object:
+**Pairing code:** one side (the **maker**) makes it; a person pastes it into the other side (the **paster**) once.
+Either the listening or the connecting side may be the maker. The code is the text `mcb1:` followed by base64url
+(no padding) of the UTF-8 JSON object:
 
 ```json
-{"v": 1, "address": "wss://example.com/modcron-bridge", "token": "<32 random bytes, base64url>",
+{"v": 1, "address": "wss://example.com/modcron-bridge", "token": "<32 random bytes, base64url, no padding>",
  "fingerprint": "<maker's fingerprint>", "name": "investor-site", "expires": "2026-12-10T23:10:00Z"}
 ```
 
-`address` is the listening side's address (present when the maker listens; when the maker connects, the person
-also gives the maker's side the listening address). A code is valid until `expires` (10 minutes after it was made)
-and is used once.
+`address` is the listening side's address: present when the maker listens. When the maker connects, the person
+also gives the maker the paster's listening address. A code is valid until `expires` (10 minutes after it was made)
+and is used once. Making a new code ends the maker's earlier pairing, if any: the maker makes a new key pair for it.
+Pasting a code does the same on the paster's side.
 
-**First connection:** the handshake below runs with no pinned key. Right after it, the side that pasted the code
-checks the other's static key against `fingerprint` (and closes if it differs), then sends its `hello` carrying the
-`token`; the maker checks the token before it sends anything else. Both then
-pin the other's static public key, and the token is spent. **Later connections:** each side checks the other's
-static key equals the pinned one; anything else is refused and the connection closed.
+**First connection:** the handshake below runs with no pinned key. Right after it, the paster checks the other's
+static key against `fingerprint` and closes if it differs; then the paster sends its `hello` carrying the `token`.
+The maker sends nothing before that `hello`; it checks the token (unspent, not expired) and, if it is wrong, sends
+`bye` with words ("this pairing code was used or has expired: make a new one") and closes. Otherwise both pin the
+other's static public key, the token is spent, and the maker sends its `hello`.
 
-**Unpairing** on either side forgets the keys. The other side's next connection then fails in words ("not paired:
-pair again").
+**Later connections:** each side checks the other's static key equals the pinned one. A key that is not pinned is
+refused: the side sends `bye` with words ("not paired with this side: pair again") and closes. Both send `hello` at
+once.
 
-## Transport and encryption
+**Unpairing** on either side forgets the keys. The other side's next connection is then refused as above.
+
+## Transport and encryption (frozen)
 
 A WebSocket carries binary messages only. Inside it runs **Noise** with the pattern
-`Noise_XX_25519_ChaChaPoly_SHA256` (Noise Protocol Framework, revision 34) and the prologue
-`modcron-bridge/1`:
+`Noise_XX_25519_ChaChaPoly_SHA256` (Noise Protocol Framework, revision 34) and the prologue `modcron-bridge`
+(14 bytes, ASCII). The prologue carries no version, so that a version mismatch can be refused in words:
 
 1. connecting side → `e`
 2. listening side → `e, ee, s, es`
 3. connecting side → `s, se`
 
-Handshake payloads are empty. Each side's first transport frame is its `hello`.
+Handshake payloads are empty. One WebSocket binary message carries one handshake message.
 
-After the handshake every WebSocket binary message is one Noise transport message (at most 65,535 bytes). TLS
-(`wss://`) in front is allowed and adds nothing the protocol relies on: a proxy that ends TLS can carry the bridge
-but cannot read it, and plain `ws://` on a private network is still private.
+After the handshake every WebSocket binary message is one Noise transport message: at most 65,535 bytes, so at most
+65,519 bytes of plaintext. TLS (`wss://`) in front is allowed and adds nothing the protocol relies on: a proxy that
+ends TLS can carry the bridge but cannot read it, and plain `ws://` on a private network is still private.
 
 ## Frames
 
-Each decrypted transport message holds one **frame**: one byte of kind, then its body. Kind `J` (0x4A): a JSON
-object (UTF-8). Kind `B` (0x42): a binary chunk, `[16-byte message id][4-byte attachment index][4-byte offset]`
-followed by data. JSON frames have a `"t"` field naming them:
+Each decrypted transport message holds one **frame**: one byte of kind, then its body.
+
+| Kind | Byte | Body |
+|---|---|---|
+| `J` | 0x4A | A JSON object (UTF-8), or the last part of one |
+| `j` | 0x6A | A part of a JSON object, more follows (frozen) |
+| `B` | 0x42 | A binary chunk of an attachment: `[16-byte message id][4-byte attachment index][4-byte offset]`, then at most 65,494 bytes of data. Integers are big-endian, unsigned |
+
+A JSON object longer than one transport message is cut into parts: zero or more `j` frames and a last `J` frame,
+sent one after the other with no other frame between them. The receiver joins them before reading the JSON.
+
+JSON frames have a `"t"` field naming them. Fields not listed are ignored by a receiver; a sender adds none.
 
 | `t` | Sent by | Fields |
 |---|---|---|
-| `hello` | both, first | `protocol` (1), `kind` (`server` or `app`), `id` (the side's stable id), `name`, `software` (e.g. `modcron-bridge-java/0.1.0`), `maxMessageBytes`, `windowBytes`, `token` (first connection only) |
+| `hello` (frozen) | both, first | `protocol` (1), `kind` (`server` or `app`), `id` (the side's stable id), `name`, `software` (e.g. `modcron-bridge-java/0.1.0`), `maxMessageBytes`, `windowBytes`, `token` (first connection, paster only) |
+| `bye` (frozen) | both | `reason` (words), before closing on purpose |
 | `offers` | both, after `hello` and on every change | `takes: [{name, description, answers, example}]`, `sends: [{name, description, example}]` |
-| `msg` | both | `id`, `to` (a name), `call` (true when an answer is awaited), `deadline` (calls: ISO instant), `payload` (JSON), `tags`, `priority`, `traceId`, `history` (list of hops, may be one), `attachments: [{name, contentType, size, sha256}]` |
-| `ack` | receiver | `id`, `result`: `taken`, `repeat` (already taken earlier), `busy` (try again later), `unknown-name`, `too-large`, `expired` (a call past its deadline), `refused`; `words` (for anything but taken and repeat) |
-| `answer` | callee | `id` (of its own), `callId`, `payload`, `tags`, `attachments`, or `error` (words); acknowledged like a `msg` |
-| `withdraw` | caller | `id` of a call it no longer waits for (its deadline passed before its `ack`); the receiver acknowledges `expired` if it had not taken it |
-| `ping` / `pong` | both | `at` |
-| `bye` | both | `reason` (words), before closing on purpose |
+| `msg` | both | `id`, `to` (a name), `call` (true when an answer is awaited), `timeoutMs` (calls), `payload` (JSON), `tags` (object of strings), `priority` (integer, default 0), `traceId`, `history` (list of hops), `attachments: [{name, contentType, size, sha256}]` |
+| `ack` | receiver | `id`, `result`: `taken`, `repeat` (already taken earlier), `busy` (try again later), `unknown-name`, `too-large`, `expired` (a call whose time ran out, or that was withdrawn), `refused`; `words` (for anything but `taken` and `repeat`) |
+| `answer` | callee | `id` (of its own), `callId`, `payload`, `tags`, `attachments` (as in `msg`), or `error` (words); acknowledged like a `msg` |
+| `withdraw` | caller | `id` of a call it no longer waits for |
+| `ping` / `pong` | both | `at` (ISO instant, for information only) |
 
-A **hop** is `{serverId, serverName, node, at}`; an app adds one hop naming itself and the event or call.
+- A **message id** is a UUID: in JSON its text form (`8-4-4-4-12` hexadecimal), in a `B` chunk its 16 bytes.
+- `sha256` is the attachment's SHA-256 in lower-case hexadecimal; `size` its length in bytes.
+- An `example` is a JSON value showing what the payload looks like; it may be `null`.
+- A **hop** is `{id, name, kind, node, at}`: the side's stable id and name, its kind (`server` or `app`), what on
+  that side the message passed (a server: the node; an app: e.g. `event signup` or `call credit-check`), and the
+  instant. The first hop is the origin. An app adds one hop naming itself and the event or call.
 
 ## Rules
 
-- **Version.** A side whose `hello.protocol` it does not speak gets `bye` with words naming both versions, and the
+- **Version (frozen).** A side whose `hello.protocol` it does not speak gets `bye` with words naming both sides and
+  both versions ("investor-site speaks bridge protocol 2; modcron-1 speaks 1: update the older side"), and the
   connection closes. Neither side guesses.
 - **Delivery.** A sender keeps every `msg` and `answer` until it is acknowledged, and sends it again after every
-  reconnect until then, in the order first sent. A receiver remembers the ids it has taken for at least 24 hours and
-  acknowledges a repeat `repeat` without handing it on again. After 24 hours unacknowledged, the sender gives the
-  message up with the words "it may have been delivered".
-- **Order.** Messages to one name are handed on in the order sent. A message the receiver answers `busy` is held, and
-  so are the ones behind it to that name; other names go on.
+  reconnect until then, in the order first sent. A receiver remembers the ids it has taken (and the result it gave)
+  for at least 24 hours, and answers a repeat with `repeat` (or the same `refused` words) without handing it on
+  again. A message first sent more than 24 hours ago and still unacknowledged is given up by the sender with the
+  words "it may have been delivered". The 24 hours count from first sending: a message never sent, because the
+  other side was away, keeps waiting.
+- **Order.** Messages to one name are handed on in the order sent. A sender may have several messages to one name in
+  flight. When a receiver answers `busy` or `unknown-name` to a message, it answers `busy` to every later message to
+  that name on this connection, until that message comes again; the sender sends them again from that message on.
+  Other names go on.
+- **Busy.** A sender waits before sending again to a name that answered `busy`: 1 s, doubling to at most 30 s.
+- **Names not offered.** A sender may hold messages to a name not in the other side's last `offers` until it is
+  offered. A receiver answers `unknown-name` to a message to a name it does not take.
 - **Acknowledge when taken.** A server acknowledges once the message is in a flow; an app once its handler has
-  returned (an event's taker: once it is on disk).
-- **Calls.** A call has a `deadline`. If the caller has no `ack` by then it sends `withdraw` and reports the call as
-  timed out: it is never delivered late. An `answer` is matched by `callId`.
+  returned (an event's taker: once it is on disk). A handler that fails is acknowledged `refused` with its words.
+- **Calls.** A call carries `timeoutMs`, the time left when it was sent. The receiver counts it from the call's
+  arrival and hands the call on only while time is left; otherwise it acknowledges `expired`. A call is never handed
+  on after its connection closed: a receiver drops what it holds of a closed connection, untaken. If the caller has
+  no `ack` when its time is up, it sends `withdraw`; the receiver acknowledges the call `expired` if it has not
+  handed it on (and then never does), or `taken` if it already has. The caller reports the call as timed out
+  either way and acknowledges, then drops, an `answer` that comes after. An `answer` is matched to its call by
+  `callId`; only the first is used.
+- **Answers.** A callee keeps its `answer` until acknowledged. A repeat of a call it has taken is acknowledged
+  `repeat` and its unacknowledged `answer` is sent again.
 - **Window.** The sender has at most `windowBytes` (the smaller of the two `hello` values; default 4 MiB) of
-  unacknowledged message bytes, attachments included, in flight.
-- **Size.** A message larger than the other side's `maxMessageBytes` is not sent; the sender reports it as too large.
-  Attachments travel as `B` chunks after their `msg`, in order, and the message counts as received when the last
-  chunk has arrived and every `sha256` matches.
-- **Liveness.** Each side sends `ping` after 15 s without sending anything. No frame for 45 s means the other side is
-  gone: close and, if connecting, reconnect.
+  unacknowledged message bytes in flight, counting each `msg` or `answer` frame's JSON and its attachments. A message
+  larger than the window is sent only when nothing else is in flight.
+- **Size.** A message (JSON and attachments) larger than the other side's `maxMessageBytes` is not sent; the sender
+  reports it as too large. A receiver acknowledges a larger one `too-large`. An app's default is 64 MiB.
+- **Attachments** travel as `B` chunks after their `msg` or `answer`, attachment by attachment, each in order of
+  offset. Chunks of one message are not interleaved with another `msg` or `answer`; other frames may come between
+  them. The message counts as received when the last chunk has arrived and every `sha256` matches; a mismatch is
+  acknowledged `refused`.
+- **Liveness.** Each side sends `ping` after 15 s without sending anything, and answers a `ping` with `pong`. No frame
+  for 45 s means the other side is gone: close and, if connecting, reconnect.
 - **Reconnect.** The connecting side retries with backoff: 1 s, doubling to at most 60 s, with ±20 % jitter. A newer
   connection from the same pinned key replaces an older one.
-- **Offers.** A side refuses a `msg` to a name it does not take with `unknown-name`. A side keeps the last `offers`
-  it received, for showing when the other side is offline.
+- **Offers.** A side keeps the last `offers` it received, for showing when the other side is offline.
