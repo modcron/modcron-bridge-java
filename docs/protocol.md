@@ -29,8 +29,9 @@ secrets. Its **fingerprint** is the first 16 bytes of SHA-256 of the public key,
 also gives the maker's side the listening address). A code is valid until `expires` (10 minutes after it was made)
 and is used once.
 
-**First connection:** the handshake below runs with no pinned key on one side. The side that pasted the code
-checks the other's static key against `fingerprint`; the maker checks the first frame carries its `token`. Both then
+**First connection:** the handshake below runs with no pinned key. Right after it, the side that pasted the code
+checks the other's static key against `fingerprint` (and closes if it differs), then sends its `hello` carrying the
+`token`; the maker checks the token before it sends anything else. Both then
 pin the other's static public key, and the token is spent. **Later connections:** each side checks the other's
 static key equals the pinned one; anything else is refused and the connection closed.
 
@@ -45,7 +46,9 @@ A WebSocket carries binary messages only. Inside it runs **Noise** with the patt
 
 1. connecting side → `e`
 2. listening side → `e, ee, s, es`
-3. connecting side → `s, se` (its payload is the first `hello`, below)
+3. connecting side → `s, se`
+
+Handshake payloads are empty. Each side's first transport frame is its `hello`.
 
 After the handshake every WebSocket binary message is one Noise transport message (at most 65,535 bytes). TLS
 (`wss://`) in front is allowed and adds nothing the protocol relies on: a proxy that ends TLS can carry the bridge
