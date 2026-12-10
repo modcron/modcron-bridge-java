@@ -46,4 +46,22 @@ _Avoid_: request (in prose), RPC
 other side, which then never hands the call on.
 _Avoid_: cancel, abort
 
-**Handler** — App code that takes a message sent to one of the app's names (`@B
+**Handler** — App code that takes a message sent to one of the app's names (`@BridgeHandler`); its return value is
+the answer to a call.
+
+**Acknowledgement** — The receiving side's word that it has taken a message (or why not: busy, nothing takes this
+name, too large, refused). A message is sent again until acknowledged.
+_Avoid_: receipt, confirmation
+
+**Outbox** — The app's queue of messages not yet acknowledged, on disk, bounded. On a Modcron server the same role is
+played by the sending node's inbox.
+_Avoid_: queue (alone), buffer
+
+**Window** — The most message bytes a sender may have unacknowledged at once on one connection (4 MiB by default),
+so a fast side cannot swamp a slow one.
+_Avoid_: buffer, quota
+
+**Hop** — One place a message passed, kept in its history: which side, which node or event, and when.
+
+**Message id** — Every message's unique id. A side remembers the ids it took for 24 hours and acknowledges a repeat
+without taking it again.
