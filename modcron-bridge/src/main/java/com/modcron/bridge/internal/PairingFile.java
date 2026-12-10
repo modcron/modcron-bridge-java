@@ -1,0 +1,226 @@
+package com.modcron.bridge.internal;
+
+import com.modcron.bridge.protocol.Frame.Hello;
+import com.modcron.bridge.protocol.FrameCodec;
+import com.modcron.bridge.protocol.noise.X25519KeyPair;
+import com.modcron.bridge.protocol.pairing.Fingerprint;
+import com.modcron.bridge.protocol.pairing.PairingCode;
+import com.modcron.bridge.protocol.session.Pairing;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.URI;
+import java.nio.channels.FileChannel;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.SecureRandom;
+import java.time.Clock;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.UUID;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * This side's pairing, kept in {@code pairing.json} (mode 600, written to a temporary file and moved into place): its
+ * stable id, its key pair, the other side's pinned key and name, and an open pairing code (made or pasted).
+ */
+public final class PairingFile implements Pairing {
+  private static final JsonMapper JSON = FrameCodec.mapper();
+  private static final Base64.Encoder B64 = Base64.getEncoder();
+  private static final Base64.Decoder B64D = Base64.getDecoder();
+
+  private final Path file;
+  private final Clock clock;
+  private final SecureRandom random;
+  private final String name;
+  private String sideId;
+  private X25519KeyPair keys;
+  private byte[] pinned;
+  private String otherName;
+  private PairingCode made;
+  private PairingCode pasted;
+
+  private PairingFile(Path file, String name, Clock clock, SecureRandom random) {
+    this.file = file;
+    this.name = name;
+    this.clock = clock;
+    this.random = random;
+  }
+
+  /**
+   * Opens (or starts) the pairing file.
+   *
+   * @param file the file
+   * @param name this side's name, put in the codes it makes
+   * @param clock for code expiry
+   * @param random for keys and tokens
+   * @return the pairing
+   */
+  public static PairingFile open(Path file, String name, Clock clock, SecureRandom random) {
+    PairingFile pairing = new PairingFile(file, name, clock, random);
+    if (Files.exists(file)) {
+      pairing.load();
+    } else {
+      pairing.sideId = UUID.randomUUID().toString();
+      pairing.keys = X25519KeyPair.generate(random);
+      pairing.save();
+    }
+    return pairing;
+  }
+
+  private void load() {
+    try {
+      JsonNode json = JSON.readTree(Files.readAllBytes(file));
+      sideId = json.get("id").asString();
+      keys = X25519KeyPair.fromPrivateKey(B64D.decode(json.get("privateKey").asString()));
+      pinned = json.hasNonNull("pinned") ? B64D.decode(json.get("pinned").asString()) : null;
+      otherName = json.path("otherName").asString(null);
+      made = json.hasNonNull("made") ? PairingCode.parse(json.get("made").asString()) : null;
+      pasted = json.hasNonNull("pasted") ? PairingCode.parse(json.get("pasted").asString()) : null;
+    } catch (IOException e) {
+      throw new UncheckedIOException("cannot read " + file, e);
+    }
+  }
+
+  private void save() {
+    ObjectNode json = JSON.createObjectNode();
+    json.put("id", sideId);
+    json.put("privateKey", B64.encodeToString(keys.privateKey()));
+    json.put("publicKey", B64.encodeToString(keys.publicKey()));
+    if (pinned != null) {
+      json.put("pinned", B64.encodeToString(pinned));
+      json.put("otherName", otherName);
+    }
+    if (made != null) {
+      json.put("made", made.text());
+    }
+    if (pasted != null) {
+      json.put("pasted", pasted.text());
+    }
+    try {
+      Files.createDirectories(file.getParent());
+      Path temp = file.resolveSibling(file.getFileName() + ".tmp");
+      Files.deleteIfExists(temp);
+      if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+        Files.createFile(temp, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+      }
+      try (FileChannel out = FileChannel.open(temp, StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
+        out.write(java.nio.ByteBuffer.wrap(JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(json)));
+        out.force(true);
+      }
+      Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+      RecordFile.forceDirectory(file.getParent());
+    } catch (IOException e) {
+      throw new UncheckedIOException("cannot write " + file, e);
+    }
+  }
+
+  /** {@return this side's stable id} */
+  public synchronized String sideId() {
+    return sideId;
+  }
+
+  /** {@return whether a side is pinned} */
+  public synchronized boolean isPaired() {
+    return pinned != null;
+  }
+
+  /** {@return whether a code made or pasted here is open} */
+  public synchronized boolean isPairing() {
+    return (made != null && !made.isExpired(clock.instant())) || pasted != null;
+  }
+
+  /** {@return the paired side's name, or null} */
+  public synchronized String otherName() {
+    return otherName;
+  }
+
+  /**
+   * Makes a new pairing code; ends the current pairing.
+   *
+   * @param address where this side listens
+   * @return the code
+   */
+  public synchronized PairingCode make(URI address) {
+    keys = X25519KeyPair.generate(random);
+    pinned = null;
+    otherName = null;
+    pasted = null;
+    made = PairingCode.make(address, keys.publicKey(), name, clock.instant(), random);
+    save();
+    return made;
+  }
+
+  /**
+   * Takes a code made by the other side; ends the current pairing.
+   *
+   * @param code the code
+   */
+  public synchronized void paste(PairingCode code) {
+    if (code.isExpired(clock.instant())) {
+      throw new IllegalArgumentException("this pairing code has expired: make a new one");
+    }
+    keys = X25519KeyPair.generate(random);
+    pinned = null;
+    otherName = null;
+    made = null;
+    pasted = code;
+    save();
+  }
+
+  /** Forgets the other side's key and any open code; makes a new key pair. */
+  public synchronized void unpair() {
+    keys = X25519KeyPair.generate(random);
+    pinned = null;
+    otherName = null;
+    made = null;
+    pasted = null;
+    save();
+  }
+
+  @Override
+  public synchronized X25519KeyPair ownKeys() {
+    return keys;
+  }
+
+  @Override
+  public synchronized Verdict check(byte[] otherStaticKey) {
+    if (pinned != null && Arrays.equals(pinned, otherStaticKey)) {
+      return new Verdict.Pinned();
+    }
+    if (pasted != null) {
+      return Fingerprint.of(otherStaticKey).equals(pasted.fingerprint())
+          ? new Verdict.Paste(pasted.token())
+          : new Verdict.Refuse("this is not the side that made the pairing code");
+    }
+    if (made != null) {
+      return new Verdict.Make();
+    }
+    return new Verdict.Refuse("not paired with this side: pair again");
+  }
+
+  @Override
+  public synchronized String acceptToken(byte[] otherStaticKey, Hello otherHello) {
+    if (made == null || made.isExpired(clock.instant()) || !made.tokenMatches(otherHello.token())) {
+      return "this pairing code was used or has expired: make a new one";
+    }
+    made = null;
+    pinned = otherStaticKey.clone();
+    otherName = otherHello.name();
+    save();
+    return null;
+  }
+
+  @Override
+  public synchronized void paired(byte[] otherStaticKey, Hello otherHello) {
+    pasted = null;
+    pinned = otherStaticKey.clone();
+    otherName = otherHello.name();
+    save();
+  }
+}
