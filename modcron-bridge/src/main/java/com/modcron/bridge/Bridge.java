@@ -1,0 +1,616 @@
+package com.modcron.bridge;
+
+import com.modcron.bridge.internal.Declarations;
+import com.modcron.bridge.internal.Delivery;
+import com.modcron.bridge.internal.Intake;
+import com.modcron.bridge.internal.Outbox;
+import com.modcron.bridge.internal.PairingFile;
+import com.modcron.bridge.internal.SeenIds;
+import com.modcron.bridge.protocol.Chunk;
+import com.modcron.bridge.protocol.Frame;
+import com.modcron.bridge.protocol.Frame.Hello;
+import com.modcron.bridge.protocol.Frame.Hop;
+import com.modcron.bridge.protocol.Frame.Kind;
+import com.modcron.bridge.protocol.FrameCodec;
+import com.modcron.bridge.protocol.pairing.PairingCode;
+import com.modcron.bridge.protocol.session.Link;
+import com.modcron.bridge.protocol.session.Session;
+import com.modcron.bridge.protocol.session.SessionClosed;
+import com.modcron.bridge.protocol.session.SessionListener;
+import com.modcron.bridge.protocol.session.Timing;
+import java.net.URI;
+import java.nio.file.Path;
+import java.security.SecureRandom;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * An app's side of a bridge to Modcron. The app listens; Modcron connects. Events go through an outbox on disk and are
+ * delivered once, in order per name, even across a day offline; handlers take what Modcron sends; calls ask Modcron
+ * and wait for its answer.
+ *
+ * <pre>{@code
+ * Bridge bridge = Bridge.builder().name("investor-site").dataDir(Path.of("data/bridge"))
+ *     .events(Signup.class).handlers(new Invites()).build();
+ * bridge.send(new Signup(email, name, now));
+ * Quote q = bridge.call("quote", request, Duration.ofSeconds(10), Quote.class);
+ * }</pre>
+ *
+ * <p>The app's WebSocket endpoint hands each new connection to {@link #accept(Link)}. All methods are safe to call from
+ * several threads.
+ */
+public final class Bridge implements AutoCloseable {
+  /** The default largest message this side takes: 64 MiB. */
+  public static final long DEFAULT_MAX_MESSAGE_BYTES = 64L << 20;
+  /** The default window: 4 MiB. */
+  public static final long DEFAULT_WINDOW_BYTES = 4L << 20;
+  /** The default most events waiting in the outbox. */
+  public static final int DEFAULT_OUTBOX_MESSAGES = 10_000;
+  /** The default most bytes waiting in the outbox: 100 MiB. */
+  public static final long DEFAULT_OUTBOX_BYTES = 100L << 20;
+
+  private static final Logger LOG = Logger.getLogger(Bridge.class.getName());
+  private static final long OUTBOX_SEGMENT_BYTES = 16L << 20;
+
+  private final String name;
+  private final Clock clock;
+  private final SecureRandom random;
+  private final Timing timing;
+  private final JsonMapper mapper = FrameCodec.mapper();
+  private final Declarations declarations;
+  private final PairingFile pairing;
+  private final Outbox outbox;
+  private final SeenIds seen;
+  private final Delivery delivery;
+  private final Intake intake;
+  private final ScheduledExecutorService scheduler;
+  private final ExecutorService handlerThreads;
+  private final Hello hello;
+  private final List<BridgeListener> listeners = new CopyOnWriteArrayList<>();
+  private final AtomicLong sent = new AtomicLong();
+  private final AtomicLong failed = new AtomicLong();
+  private final AtomicLong received = new AtomicLong();
+  private final AtomicLong repeats = new AtomicLong();
+  private final Object stateLock = new Object();
+  private Session current;
+  private Instant since;
+  private String reason;
+
+  private Bridge(Builder builder) {
+    this.name = Objects.requireNonNull(builder.name, "a bridge needs a name");
+    Path dataDir = Objects.requireNonNull(builder.dataDir, "a bridge needs a data folder");
+    this.clock = builder.clock;
+    this.random = builder.random;
+    this.timing = builder.timing;
+    this.declarations = new Declarations();
+    for (Class<?> type : builder.events) {
+      declarations.addEvent(type);
+    }
+    for (Object target : builder.handlers) {
+      if (declarations.addHandlers(target) == 0) {
+        throw new IllegalArgumentException(target.getClass().getName() + " has no @BridgeHandler methods");
+      }
+    }
+    this.scheduler = Executors.newScheduledThreadPool(2, Thread.ofPlatform().daemon().name("modcron-bridge-", 0)
+        .factory());
+    this.handlerThreads = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("modcron-bridge-handler-", 0)
+        .factory());
+    this.pairing = PairingFile.open(dataDir.resolve("pairing.json"), name, clock, random);
+    this.outbox = Outbox.open(dataDir.resolve("outbox"), builder.outboxMessages, builder.outboxBytes,
+        OUTBOX_SEGMENT_BYTES);
+    this.seen = SeenIds.open(dataDir.resolve("seen"), clock.instant());
+    this.hello = new Hello(com.modcron.bridge.protocol.session.Session.PROTOCOL_VERSION, Kind.APP,
+        pairing.sideId(), name, "modcron-bridge-java/" + version(), builder.maxMessageBytes, builder.windowBytes,
+        null);
+    this.delivery = new Delivery(outbox, clock, scheduler, new Delivery.Callbacks() {
+      @Override
+      public void taken(UUID id) {
+        sent.incrementAndGet();
+      }
+
+      @Override
+      public void failed(UUID id, String to, String words) {
+        failed.incrementAndGet();
+        for (BridgeListener listener : listeners) {
+          listener.givenUp(id, to, words);
+        }
+      }
+    }, builder.firstBusyWait);
+    this.intake = new Intake(seen, declarations, outbox, dataDir.resolve("incoming"), clock, mapper, handlerThreads,
+        builder.maxMessageBytes, new Intake.Callbacks() {
+          @Override
+          public void received(UUID id) {
+            received.incrementAndGet();
+          }
+
+          @Override
+          public void repeat(UUID id) {
+            repeats.incrementAndGet();
+          }
+
+          @Override
+          public void answer(Frame.Answer answer) {
+            delivery.answer(answer);
+          }
+
+          @Override
+          public void answerQueued(Outbox.Entry entry) {
+            delivery.add(entry);
+          }
+        });
+    this.since = clock.instant();
+    this.reason = pairing.isPaired() ? "not connected yet" : "not paired";
+    var unused = scheduler.scheduleWithFixedDelay(() -> seen.expire(clock.instant()), 10, 10, TimeUnit.MINUTES);
+  }
+
+  /** {@return a builder} */
+  public static Builder builder() {
+    return new Builder();
+  }
+
+  /**
+   * Sends an event: it goes into the outbox, on disk before this returns, and is delivered once, in order with the
+   * other events of its name, whenever Modcron is connected and takes the name.
+   *
+   * @param event a record annotated {@link BridgeEvent}
+   * @param attachments files to send with it (copied into the outbox)
+   * @return the event's message id
+   * @throws BridgeOutboxFull if the outbox holds its most messages or bytes
+   */
+  public UUID send(Object event, Attachment... attachments) {
+    Declarations.Event declared = eventOf(event);
+    UUID id = UUID.randomUUID();
+    Frame.Msg msg = new Frame.Msg(id, declared.name(), false, null, mapper.valueToTree(event), null, 0,
+        UUID.randomUUID().toString(), List.of(hop("event " + declared.name())), null);
+    List<Outbox.AttachmentSource> sources = new ArrayList<>();
+    for (Attachment attachment : attachments) {
+      sources.add(new Outbox.AttachmentSource(attachment.name(), attachment.contentType(), attachment.file()));
+    }
+    Outbox.Entry entry;
+    try {
+      entry = outbox.append(msg, sources, clock.instant());
+    } catch (Outbox.Full e) {
+      BridgeStatus status = status();
+      throw new BridgeOutboxFull(e.getMessage() + (status.isUp() ? ""
+          : "; " + otherSideName() + " away since " + status.since()));
+    }
+    delivery.add(entry);
+    return id;
+  }
+
+  /**
+   * Calls a name on the other side and waits for its answer.
+   *
+   * @param <T> the answer's type
+   * @param to the name (a Bridge In with a reply connector, on the Modcron side)
+   * @param request the request, written as JSON
+   * @param timeout how long to wait; a call not acknowledged by then is withdrawn and never handed on
+   * @param answerType the answer's type, read from JSON ({@code Void.class} for none)
+   * @return the answer
+   * @throws BridgeOffline if the other side is not connected
+   * @throws BridgeRefused if nothing takes the name, or the other side refused or failed, in its words
+   * @throws BridgeTimedOut if no answer came in time
+   */
+  public <T> T call(String to, Object request, Duration timeout, Class<T> answerType) {
+    Session session;
+    synchronized (stateLock) {
+      session = current;
+    }
+    if (session == null || !session.isOpen()) {
+      throw new BridgeOffline(otherSideName() + " is offline" + (reason == null ? "" : " (" + reason + ")")
+          + ": cannot call '" + to + "'");
+    }
+    Frame.Offers offers = delivery.lastOffers();
+    if (offers != null && !offers.takes(to)) {
+      throw new BridgeRefused(otherSideName() + " has nothing that takes '" + to + "'");
+    }
+    Frame.Msg msg = new Frame.Msg(UUID.randomUUID(), to, true, timeout.toMillis(), mapper.valueToTree(request),
+        null, 0, UUID.randomUUID().toString(), List.of(hop("call " + to)), null);
+    Frame.Answer answer;
+    try {
+      answer = delivery.call(msg, timeout).get(timeout.toMillis() + 10_000, TimeUnit.MILLISECONDS);
+    } catch (ExecutionException e) {
+      if (e.getCause() instanceof BridgeException bridgeException) {
+        throw bridgeException;
+      }
+      throw new IllegalStateException(e.getCause());
+    } catch (TimeoutException e) {
+      throw new BridgeTimedOut("no answer within " + timeout.toMillis() + " ms", false);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new BridgeTimedOut("interrupted while waiting for the answer", false);
+    }
+    if (answer.error() != null) {
+      throw new BridgeRefused(answer.error());
+    }
+    if (answerType == Void.class || answerType == void.class) {
+      return null;
+    }
+    try {
+      return mapper.treeToValue(answer.payload(), answerType);
+    } catch (JacksonException e) {
+      throw new BridgeRefused("the answer does not fit " + answerType.getSimpleName() + ": "
+          + e.getOriginalMessage());
+    }
+  }
+
+  /** {@return how the bridge is now} */
+  public BridgeStatus status() {
+    synchronized (stateLock) {
+      BridgeStatus.State state;
+      if (pairing.isPaired()) {
+        state = current != null && current.isOpen() ? BridgeStatus.State.UP : BridgeStatus.State.DOWN;
+      } else {
+        state = pairing.isPairing() ? BridgeStatus.State.PAIRING : BridgeStatus.State.UNPAIRED;
+      }
+      BridgeStatus.OtherSide other = null;
+      if (current != null && current.otherHello() != null) {
+        Hello h = current.otherHello();
+        other = new BridgeStatus.OtherSide(h.kind() == null ? null : h.kind().wire(), h.name(), h.id());
+      } else if (pairing.otherName() != null) {
+        other = new BridgeStatus.OtherSide(null, pairing.otherName(), null);
+      }
+      Frame.Offers offers = delivery.lastOffers();
+      BridgeStatus.Counts counts = new BridgeStatus.Counts(outbox.waitingMessages(), sent.get(), failed.get(),
+          received.get(), repeats.get());
+      return new BridgeStatus(state, other, since, state == BridgeStatus.State.UP ? null : reason, counts,
+          offers == null ? List.of() : offers.takes());
+    }
+  }
+
+  /**
+   * Makes a pairing code for Modcron to paste (this side is the maker). Ends the current pairing, if any.
+   *
+   * @param address the WebSocket address where Modcron reaches this app, e.g. {@code wss://example.com/modcron-bridge}
+   * @return the code; show {@link PairingCode#text()} to the person pairing
+   */
+  public PairingCode newPairingCode(URI address) {
+    PairingCode code = pairing.make(address);
+    dropSession("a new pairing code was made here");
+    return code;
+  }
+
+  /**
+   * Takes a pairing code made in Modcron (this side is the paster). Ends the current pairing, if any.
+   *
+   * @param code the code as pasted
+   * @throws IllegalArgumentException with words, if it is not a code, is damaged or has expired
+   */
+  public void pairWith(String code) {
+    pairing.paste(PairingCode.parse(code));
+    dropSession("a pairing code was pasted here");
+  }
+
+  /** Forgets the other side: its next connection is refused ("not paired"). Events keep waiting in the outbox. */
+  public void unpair() {
+    pairing.unpair();
+    dropSession("unpaired");
+  }
+
+  /**
+   * Takes a new WebSocket connection from Modcron. The endpoint passes each binary message that arrives on it to the
+   * returned session's {@link Session#received}, and its closing to {@link Session#linkClosed}.
+   *
+   * @param link the connection
+   * @return the session to feed
+   */
+  public Session accept(Link link) {
+    return Session.listening(link, pairing, sessionListener, hello, timing, scheduler, random);
+  }
+
+  /**
+   * Adds a listener.
+   *
+   * @param listener told when Modcron comes and goes, and when a message is given up
+   */
+  public void addListener(BridgeListener listener) {
+    listeners.add(listener);
+  }
+
+  /** {@return this side's name} */
+  public String name() {
+    return name;
+  }
+
+  /** {@return the most bytes that have been unacknowledged in flight at once, since the start} */
+  public long highestInFlightBytes() {
+    return delivery.highestInFlightBytes();
+  }
+
+  /** Closes the connection and the files. Events still waiting stay in the outbox for the next start. */
+  @Override
+  public void close() {
+    dropSession("the app is stopping");
+    delivery.close();
+    intake.close();
+    handlerThreads.shutdown();
+    try {
+      if (!handlerThreads.awaitTermination(10, TimeUnit.SECONDS)) {
+        LOG.warning("bridge: handlers still running at close");
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+    scheduler.shutdownNow();
+    outbox.close();
+    seen.close();
+  }
+
+  private void dropSession(String why) {
+    Session session;
+    synchronized (stateLock) {
+      session = current;
+    }
+    if (session != null) {
+      session.close(why);
+    }
+  }
+
+  private Declarations.Event eventOf(Object event) {
+    Objects.requireNonNull(event, "event");
+    Frame.Offers before = declarations.offers();
+    Declarations.Event declared = declarations.event(event.getClass());
+    if (declarations.offers().sends().size() != before.sends().size()) {
+      sendOffers();
+    }
+    return declared;
+  }
+
+  private void sendOffers() {
+    Session session;
+    synchronized (stateLock) {
+      session = current;
+    }
+    if (session != null && session.isOpen()) {
+      try {
+        session.send(declarations.offers());
+      } catch (SessionClosed e) {
+        // sent again on the next connection
+      }
+    }
+  }
+
+  private Hop hop(String node) {
+    return new Hop(pairing.sideId(), name, Kind.APP, node, clock.instant());
+  }
+
+  private String otherSideName() {
+    String other = pairing.otherName();
+    return other == null ? "Modcron" : other;
+  }
+
+  private static String version() {
+    String version = Bridge.class.getPackage().getImplementationVersion();
+    return version == null ? "dev" : version;
+  }
+
+  private final SessionListener sessionListener = new SessionListener() {
+    @Override
+    public void opened(Session session, Hello other) {
+      Session previous;
+      synchronized (stateLock) {
+        previous = current;
+        current = session;
+        since = clock.instant();
+        reason = null;
+      }
+      if (previous != null && previous != session) {
+        previous.close("replaced by a newer connection");
+      }
+      delivery.attach(session);
+      try {
+        session.send(declarations.offers());
+      } catch (SessionClosed e) {
+        return;
+      }
+      BridgeStatus status = status();
+      for (BridgeListener listener : listeners) {
+        listener.up(status);
+      }
+    }
+
+    @Override
+    public void frame(Session session, Frame frame) {
+      switch (frame) {
+        case Frame.Ack ack -> delivery.ack(session, ack);
+        case Frame.Offers offers -> delivery.offers(offers);
+        case Frame.Msg msg -> intake.frame(session, msg);
+        case Frame.Answer answer -> intake.frame(session, answer);
+        case Frame.Withdraw withdraw -> intake.frame(session, withdraw);
+        default -> LOG.log(Level.FINE, "bridge: ignored {0}", frame);
+      }
+    }
+
+    @Override
+    public void chunk(Session session, Chunk chunk) {
+      intake.chunk(session, chunk);
+    }
+
+    @Override
+    public void closed(Session session, String why) {
+      intake.closed(session);
+      boolean wasCurrent;
+      synchronized (stateLock) {
+        wasCurrent = current == session;
+        if (wasCurrent) {
+          current = null;
+          since = clock.instant();
+          reason = why;
+        } else if (current == null) {
+          reason = why;
+        }
+      }
+      if (wasCurrent) {
+        delivery.detach(session);
+        BridgeStatus status = status();
+        for (BridgeListener listener : listeners) {
+          listener.down(status);
+        }
+      }
+    }
+  };
+
+  /** Builds a {@link Bridge}. */
+  public static final class Builder {
+    private String name;
+    private Path dataDir;
+    private Clock clock = Clock.systemUTC();
+    private SecureRandom random = new SecureRandom();
+    private Timing timing = Timing.PROTOCOL;
+    private long maxMessageBytes = DEFAULT_MAX_MESSAGE_BYTES;
+    private long windowBytes = DEFAULT_WINDOW_BYTES;
+    private int outboxMessages = DEFAULT_OUTBOX_MESSAGES;
+    private long outboxBytes = DEFAULT_OUTBOX_BYTES;
+    private Duration firstBusyWait = Duration.ofSeconds(1);
+    private final List<Class<?>> events = new ArrayList<>();
+    private final List<Object> handlers = new ArrayList<>();
+
+    private Builder() {}
+
+    /**
+     * Sets the app's name, as Modcron shows it.
+     *
+     * @param name the name
+     * @return this builder
+     */
+    public Builder name(String name) {
+      this.name = name;
+      return this;
+    }
+
+    /**
+     * Sets the folder for the outbox, the ids seen and the keys.
+     *
+     * @param dataDir the folder
+     * @return this builder
+     */
+    public Builder dataDir(Path dataDir) {
+      this.dataDir = dataDir;
+      return this;
+    }
+
+    /**
+     * Declares event types (records annotated {@link BridgeEvent}); others are added when first sent.
+     *
+     * @param types the records
+     * @return this builder
+     */
+    public Builder events(Class<?>... types) {
+      events.addAll(List.of(types));
+      return this;
+    }
+
+    /**
+     * Adds objects with {@link BridgeHandler} methods.
+     *
+     * @param targets the objects
+     * @return this builder
+     */
+    public Builder handlers(Object... targets) {
+      handlers.addAll(List.of(targets));
+      return this;
+    }
+
+    /**
+     * Sets the outbox's bounds (default 10,000 messages or 100 MiB).
+     *
+     * @param messages most events waiting
+     * @param bytes most bytes waiting
+     * @return this builder
+     */
+    public Builder outboxLimits(int messages, long bytes) {
+      this.outboxMessages = messages;
+      this.outboxBytes = bytes;
+      return this;
+    }
+
+    /**
+     * Sets the largest message this side takes (default 64 MiB).
+     *
+     * @param bytes the size
+     * @return this builder
+     */
+    public Builder maxMessageBytes(long bytes) {
+      this.maxMessageBytes = bytes;
+      return this;
+    }
+
+    /**
+     * Sets the window this side asks for (default 4 MiB).
+     *
+     * @param bytes the size
+     * @return this builder
+     */
+    public Builder windowBytes(long bytes) {
+      this.windowBytes = bytes;
+      return this;
+    }
+
+    /**
+     * Sets the clock (for tests that speed time up).
+     *
+     * @param clock the clock
+     * @return this builder
+     */
+    public Builder clock(Clock clock) {
+      this.clock = clock;
+      return this;
+    }
+
+    /**
+     * Sets the random source for keys and tokens.
+     *
+     * @param random the source
+     * @return this builder
+     */
+    public Builder random(SecureRandom random) {
+      this.random = random;
+      return this;
+    }
+
+    /**
+     * Sets the liveness times (default the protocol's 15 s and 45 s).
+     *
+     * @param timing the times
+     * @return this builder
+     */
+    public Builder timing(Timing timing) {
+      this.timing = timing;
+      return this;
+    }
+
+    /**
+     * Sets the first wait after the other side answers {@code busy} (default the protocol's 1 s).
+     *
+     * @param wait the wait
+     * @return this builder
+     */
+    public Builder firstBusyWait(Duration wait) {
+      this.firstBusyWait = wait;
+      return this;
+    }
+
+    /** {@return the bridge, its outbox and ids seen read back from the data folder} */
+    public Bridge build() {
+      return new Bridge(this);
+    }
+  }
+}

@@ -1,0 +1,329 @@
+package com.modcron.bridge.standin;
+
+import com.modcron.bridge.internal.Declarations;
+import com.modcron.bridge.internal.Delivery;
+import com.modcron.bridge.internal.Intake;
+import com.modcron.bridge.internal.Outbox;
+import com.modcron.bridge.internal.PairingFile;
+import com.modcron.bridge.internal.SeenIds;
+import com.modcron.bridge.protocol.Chunk;
+import com.modcron.bridge.protocol.Frame;
+import com.modcron.bridge.protocol.Frame.Hello;
+import com.modcron.bridge.protocol.Frame.Hop;
+import com.modcron.bridge.protocol.Frame.Kind;
+import com.modcron.bridge.protocol.FrameCodec;
+import com.modcron.bridge.protocol.pairing.PairingCode;
+import com.modcron.bridge.protocol.session.Session;
+import com.modcron.bridge.protocol.session.SessionClosed;
+import com.modcron.bridge.protocol.session.SessionListener;
+import com.modcron.bridge.protocol.session.Timing;
+import java.nio.file.Path;
+import java.security.SecureRandom;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import tools.jackson.databind.JsonNode;
+
+/**
+ * A stand-in for a Modcron server, for tests: the connecting side. It pairs with a code, takes the app's events and
+ * calls with its "flows" (an object with {@code @BridgeHandler} methods, standing for Bridge In nodes), sends to the
+ * app's handlers and calls them (Bridge Out and Bridge Call), and keeps its queue and the ids it took on disk, so it
+ * can be stopped and started again from its files.
+ */
+public final class StandInModcron implements AutoCloseable {
+  private final String name;
+  private final Wire wire;
+  private final Clock clock;
+  private final Timing timing;
+  private final SecureRandom random = new SecureRandom();
+  private final Declarations flows = new Declarations();
+  private final PairingFile pairing;
+  private final Outbox outbox;
+  private final SeenIds seen;
+  private final Delivery delivery;
+  private final Intake intake;
+  private final ScheduledExecutorService scheduler;
+  private final ExecutorService flowThreads;
+  private final Hello hello;
+  private final List<String> closeReasons = new CopyOnWriteArrayList<>();
+  private final AtomicLong taken = new AtomicLong();
+  private volatile Session current;
+  private volatile CompletableFuture<Hello> up = new CompletableFuture<>();
+
+  /** How a stand-in is made. */
+  public record Settings(String name, Path dataDir, Clock clock, Timing timing, long windowBytes,
+      long maxMessageBytes, Duration firstBusyWait, int protocolVersion) {
+    /** {@return settings with the protocol's defaults} */
+    public static Settings of(String name, Path dataDir) {
+      return new Settings(name, dataDir, Clock.systemUTC(), Timing.PROTOCOL, 4L << 20, 64L << 20,
+          Duration.ofMillis(100), Session.PROTOCOL_VERSION);
+    }
+
+    /** {@return these settings with another window} */
+    public Settings window(long bytes) {
+      return new Settings(name, dataDir, clock, timing, bytes, maxMessageBytes, firstBusyWait, protocolVersion);
+    }
+
+    /** {@return these settings with another clock} */
+    public Settings clock(Clock newClock) {
+      return new Settings(name, dataDir, newClock, timing, windowBytes, maxMessageBytes, firstBusyWait,
+          protocolVersion);
+    }
+
+    /** {@return these settings with other liveness times} */
+    public Settings timing(Timing newTiming) {
+      return new Settings(name, dataDir, clock, newTiming, windowBytes, maxMessageBytes, firstBusyWait,
+          protocolVersion);
+    }
+
+    /** {@return these settings speaking another protocol version} */
+    public Settings protocol(int version) {
+      return new Settings(name, dataDir, clock, timing, windowBytes, maxMessageBytes, firstBusyWait, version);
+    }
+  }
+
+  /**
+   * Starts a stand-in from its files (or fresh).
+   *
+   * @param settings how
+   * @param wire how it reaches the app
+   * @param flowHandlers objects with {@code @BridgeHandler} methods: what it takes
+   */
+  public StandInModcron(Settings settings, Wire wire, Object... flowHandlers) {
+    this.name = settings.name();
+    this.wire = wire;
+    this.clock = settings.clock();
+    this.timing = settings.timing();
+    for (Object handlers : flowHandlers) {
+      flows.addHandlers(handlers);
+    }
+    Path dir = settings.dataDir();
+    this.scheduler = Executors.newScheduledThreadPool(2);
+    this.flowThreads = Executors.newVirtualThreadPerTaskExecutor();
+    this.pairing = PairingFile.open(dir.resolve("pairing.json"), name, clock, random);
+    this.outbox = Outbox.open(dir.resolve("queue"), Integer.MAX_VALUE, Long.MAX_VALUE, 16L << 20);
+    this.seen = SeenIds.open(dir.resolve("seen"), clock.instant());
+    this.hello = new Hello(settings.protocolVersion(), Kind.SERVER, pairing.sideId(), name, "stand-in/1",
+        settings.maxMessageBytes(), settings.windowBytes(), null);
+    this.delivery = new Delivery(outbox, clock, scheduler, new Delivery.Callbacks() {
+      @Override
+      public void taken(UUID id) {
+        taken.incrementAndGet();
+      }
+
+      @Override
+      public void failed(UUID id, String to, String words) {
+        closeReasons.add("failed " + id + ": " + words);
+      }
+    }, settings.firstBusyWait());
+    this.intake = new Intake(seen, flows, outbox, dir.resolve("incoming"), clock, FrameCodec.mapper(), flowThreads,
+        settings.maxMessageBytes(), new Intake.Callbacks() {
+          @Override
+          public void received(UUID id) {
+            // counted by the flows themselves
+          }
+
+          @Override
+          public void repeat(UUID id) {
+            // nothing to count
+          }
+
+          @Override
+          public void answer(Frame.Answer answer) {
+            delivery.answer(answer);
+          }
+
+          @Override
+          public void answerQueued(Outbox.Entry entry) {
+            delivery.add(entry);
+          }
+        });
+  }
+
+  /**
+   * Pastes a code the app made.
+   *
+   * @param code the code text
+   */
+  public void paste(String code) {
+    pairing.paste(PairingCode.parse(code));
+  }
+
+  /** {@return a code for the app to paste (this side connects, so the code has no address)} */
+  public PairingCode makeCode() {
+    return pairing.make(null);
+  }
+
+  /** {@return whether the stand-in holds a pinned key} */
+  public boolean isPaired() {
+    return pairing.isPaired();
+  }
+
+  /** Forgets the app's key. */
+  public void unpair() {
+    pairing.unpair();
+  }
+
+  /** Connects, and again whenever the connection is lost. */
+  public void start() {
+    wire.start(link -> Session.connecting(link, pairing, listener, hello, timing, scheduler, random));
+  }
+
+  /**
+   * Waits until connected.
+   *
+   * @param timeout how long at most
+   * @return the app's hello
+   * @throws Exception if not connected in time
+   */
+  public Hello awaitUp(Duration timeout) throws Exception {
+    return up.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+  }
+
+  /** {@return whether connected now} */
+  public boolean isUp() {
+    Session session = current;
+    return session != null && session.isOpen();
+  }
+
+  /** {@return the reasons sessions closed, in order} */
+  public List<String> closeReasons() {
+    return closeReasons;
+  }
+
+  /** {@return how many of its messages the app acknowledged as taken} */
+  public long takenByApp() {
+    return taken.get();
+  }
+
+  /** {@return how many messages wait in its queue} */
+  public int waiting() {
+    return outbox.waiting().size();
+  }
+
+  /** {@return the most bytes it had in flight at once} */
+  public long highestInFlightBytes() {
+    return delivery.highestInFlightBytes();
+  }
+
+  /**
+   * A Bridge Out: sends to a name the app takes.
+   *
+   * @param to the name
+   * @param payload the payload
+   * @return the message id
+   */
+  public UUID send(String to, Object payload) {
+    UUID id = UUID.randomUUID();
+    Frame.Msg msg = new Frame.Msg(id, to, false, null, FrameCodec.mapper().valueToTree(payload), null, 0,
+        UUID.randomUUID().toString(), List.of(hop("bridge-out")), null);
+    try {
+      delivery.add(outbox.append(msg, List.of(), clock.instant()));
+    } catch (Outbox.Full e) {
+      throw new IllegalStateException(e);
+    }
+    return id;
+  }
+
+  /**
+   * A Bridge Call: calls a name the app takes.
+   *
+   * @param to the name
+   * @param payload the payload
+   * @param timeout the time limit
+   * @return completes with the answer (or exceptionally: timed out, refused)
+   */
+  public CompletableFuture<Frame.Answer> call(String to, Object payload, Duration timeout) {
+    Frame.Msg msg = new Frame.Msg(UUID.randomUUID(), to, true, timeout.toMillis(),
+        FrameCodec.mapper().valueToTree(payload), null, 0, UUID.randomUUID().toString(), List.of(hop("bridge-call")),
+        null);
+    return delivery.call(msg, timeout);
+  }
+
+  /**
+   * Reads an answer's payload.
+   *
+   * @param answer the answer
+   * @return its payload
+   */
+  public static JsonNode payload(Frame.Answer answer) {
+    return answer.payload();
+  }
+
+  /** Drops the connection as a network failure would. */
+  public void cut() {
+    wire.cut();
+  }
+
+  @Override
+  public void close() {
+    wire.close();
+    Session session = current;
+    if (session != null) {
+      session.close("the stand-in is stopping");
+    }
+    delivery.close();
+    intake.close();
+    flowThreads.shutdown();
+    try {
+      flowThreads.awaitTermination(10, TimeUnit.SECONDS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+    scheduler.shutdownNow();
+    outbox.close();
+    seen.close();
+  }
+
+  private Hop hop(String node) {
+    return new Hop(pairing.sideId(), name, Kind.SERVER, node, clock.instant());
+  }
+
+  private final SessionListener listener = new SessionListener() {
+    @Override
+    public void opened(Session session, Hello other) {
+      current = session;
+      wire.opened();
+      delivery.attach(session);
+      try {
+        session.send(flows.offers());
+      } catch (SessionClosed e) {
+        return;
+      }
+      up.complete(other);
+    }
+
+    @Override
+    public void frame(Session session, Frame frame) {
+      switch (frame) {
+        case Frame.Ack ack -> delivery.ack(session, ack);
+        case Frame.Offers offers -> delivery.offers(offers);
+        default -> intake.frame(session, frame);
+      }
+    }
+
+    @Override
+    public void chunk(Session session, Chunk chunk) {
+      intake.chunk(session, chunk);
+    }
+
+    @Override
+    public void closed(Session session, String reason) {
+      closeReasons.add(reason);
+      intake.closed(session);
+      if (current == session) {
+        current = null;
+        up = new CompletableFuture<>();
+      }
+      delivery.detach(session);
+    }
+  };
+}

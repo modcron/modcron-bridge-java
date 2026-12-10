@@ -1,0 +1,129 @@
+package com.modcron.bridge;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.modcron.bridge.protocol.Frame;
+import com.modcron.bridge.standin.MemoryWire;
+import com.modcron.bridge.standin.StandInModcron;
+import java.net.URI;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.JsonNode;
+
+class BridgeTest {
+  @BridgeEvent(name = "signup", description = "A visitor signed up")
+  record Signup(String email, String name, Instant at) {}
+
+  record InviteRequest(String email) {}
+
+  record InviteLink(String url) {}
+
+  record CreditRequest(String company) {}
+
+  record CreditCheck(String company, int score) {}
+
+  /** The app's handlers. */
+  public static final class Invites {
+    final List<String> made = new CopyOnWriteArrayList<>();
+
+    @BridgeHandler(name = "create-invite", description = "Makes an invite link for an email address")
+    public InviteLink createInvite(InviteRequest request, BridgeContext context) {
+      if (request.email().isBlank()) {
+        throw new IllegalArgumentException("no email address");
+      }
+      made.add(request.email() + " " + context.messageId());
+      return new InviteLink("https://example.com/invite/" + request.email());
+    }
+  }
+
+  /** The stand-in's flows. */
+  public static final class Flows {
+    final List<JsonNode> signups = new CopyOnWriteArrayList<>();
+
+    @BridgeHandler(name = "signup", description = "Takes signups")
+    public void signup(JsonNode payload) {
+      signups.add(payload);
+    }
+
+    @BridgeHandler(name = "credit-check", description = "Checks a company")
+    public CreditCheck creditCheck(CreditRequest request) {
+      return new CreditCheck(request.company(), 42);
+    }
+  }
+
+  @TempDir Path dir;
+  private Bridge app;
+  private StandInModcron modcron;
+
+  @AfterEach
+  void stop() {
+    if (modcron != null) {
+      modcron.close();
+    }
+    if (app != null) {
+      app.close();
+    }
+  }
+
+  @Test
+  void eventsCallsAndHandlersCrossBothWays() throws Exception {
+    Invites invites = new Invites();
+    Flows flows = new Flows();
+    app = Bridge.builder().name("investor-site").dataDir(dir.resolve("app")).events(Signup.class)
+        .handlers(invites).build();
+    assertThat(app.status().state()).isEqualTo(BridgeStatus.State.UNPAIRED);
+    var code = app.newPairingCode(URI.create("ws://localhost/modcron-bridge"));
+    assertThat(app.status().state()).isEqualTo(BridgeStatus.State.PAIRING);
+
+    modcron = new StandInModcron(StandInModcron.Settings.of("modcron-1", dir.resolve("modcron")),
+        new MemoryWire(() -> app, 50), flows);
+    modcron.paste(code.text());
+    modcron.start();
+    assertThat(modcron.awaitUp(Duration.ofSeconds(5)).name()).isEqualTo("investor-site");
+    awaitTrue(() -> app.status().isUp());
+    assertThat(app.status().otherSide().name()).isEqualTo("modcron-1");
+
+    app.send(new Signup("a@example.com", "Ann", Instant.parse("2026-12-10T23:00:00Z")));
+    awaitTrue(() -> flows.signups.size() == 1);
+    assertThat(flows.signups.getFirst().get("email").asString()).isEqualTo("a@example.com");
+    awaitTrue(() -> app.status().counts().sent() == 1 && app.status().counts().waiting() == 0);
+
+    Frame.Answer invite = modcron.call("create-invite", new InviteRequest("b@example.com"), Duration.ofSeconds(5))
+        .get(5, TimeUnit.SECONDS);
+    assertThat(invite.payload().get("url").asString()).isEqualTo("https://example.com/invite/b@example.com");
+
+    Frame.Answer refused = null;
+    assertThatThrownBy(() -> modcron.call("create-invite", new InviteRequest(""), Duration.ofSeconds(5))
+        .get(5, TimeUnit.SECONDS)).hasCauseInstanceOf(BridgeRefused.class).hasMessageContaining("no email address");
+    assertThat(refused).isNull();
+
+    CreditCheck check = app.call("credit-check", new CreditRequest("Acme"), Duration.ofSeconds(5),
+        CreditCheck.class);
+    assertThat(check).isEqualTo(new CreditCheck("Acme", 42));
+
+    assertThatThrownBy(() -> app.call("nothing-here", new CreditRequest("Acme"), Duration.ofSeconds(5),
+        CreditCheck.class)).isInstanceOf(BridgeRefused.class).hasMessage("modcron-1 has nothing that takes 'nothing-here'");
+
+    modcron.send("create-invite", new InviteRequest("c@example.com"));
+    awaitTrue(() -> invites.made.size() == 2);
+    assertThat(app.status().otherSideTakes()).extracting(Frame.Take::name).containsExactlyInAnyOrder("signup", "credit-check");
+  }
+
+  static void awaitTrue(java.util.function.BooleanSupplier condition) throws InterruptedException {
+    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (!condition.getAsBoolean()) {
+      if (System.nanoTime() > end) {
+        throw new AssertionError("condition not met within 10 s");
+      }
+      Thread.sleep(10);
+    }
+  }
+}
