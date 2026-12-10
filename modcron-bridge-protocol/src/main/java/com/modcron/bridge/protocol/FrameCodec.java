@@ -1,0 +1,187 @@
+package com.modcron.bridge.protocol;
+
+import com.modcron.bridge.protocol.noise.NoiseTransport;
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.UUID;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Turns frames into transport plaintexts and back: one kind byte, then the body. A JSON frame longer than one
+ * transport message is cut into parts ({@code j} … {@code J}).
+ */
+public final class FrameCodec {
+  /** Kind byte of a JSON frame, or of the last part of one. */
+  public static final byte JSON = 0x4A;
+  /** Kind byte of a part of a JSON frame, more following. */
+  public static final byte JSON_PART = 0x6A;
+  /** Kind byte of a binary chunk. */
+  public static final byte BINARY = 0x42;
+
+  /** The most JSON one transport message carries. */
+  public static final int MAX_PART_BYTES = NoiseTransport.MAX_PLAINTEXT_BYTES - 1;
+  /** The most attachment data one chunk carries. */
+  public static final int MAX_CHUNK_DATA_BYTES = NoiseTransport.MAX_PLAINTEXT_BYTES - 1 - Chunk.HEADER_BYTES;
+
+  private static final JsonMapper MAPPER = JsonMapper.builder()
+      .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+      .build();
+
+  private FrameCodec() {}
+
+  /** {@return the JSON mapper frames are written and read with} */
+  public static JsonMapper mapper() {
+    return MAPPER;
+  }
+
+  /**
+   * Writes a frame as one or more transport plaintexts.
+   *
+   * @param frame the frame
+   * @return the plaintexts, to be sent one after the other with nothing between them
+   */
+  public static Encoded encode(Frame frame) {
+    byte[] json = MAPPER.writeValueAsBytes(frame);
+    List<byte[]> parts = new ArrayList<>(json.length / MAX_PART_BYTES + 1);
+    int at = 0;
+    do {
+      int length = Math.min(MAX_PART_BYTES, json.length - at);
+      byte[] part = new byte[length + 1];
+      part[0] = at + length < json.length ? JSON_PART : JSON;
+      System.arraycopy(json, at, part, 1, length);
+      parts.add(part);
+      at += length;
+    } while (at < json.length);
+    return new Encoded(parts, json.length);
+  }
+
+  /**
+   * Writes a chunk as one transport plaintext.
+   *
+   * @param chunk the chunk, with at most {@link #MAX_CHUNK_DATA_BYTES} of data
+   * @return the plaintext
+   */
+  public static byte[] encode(Chunk chunk) {
+    ByteBuffer data = chunk.data();
+    if (data.remaining() > MAX_CHUNK_DATA_BYTES) {
+      throw new IllegalArgumentException("a chunk carries at most " + MAX_CHUNK_DATA_BYTES + " bytes");
+    }
+    ByteBuffer out = ByteBuffer.allocate(1 + Chunk.HEADER_BYTES + data.remaining());
+    out.put(BINARY);
+    out.putLong(chunk.messageId().getMostSignificantBits());
+    out.putLong(chunk.messageId().getLeastSignificantBits());
+    out.putInt(chunk.attachment());
+    out.putInt((int) chunk.offset());
+    out.put(data);
+    return out.array();
+  }
+
+  /**
+   * A frame written as transport plaintexts.
+   *
+   * @param parts the plaintexts in order
+   * @param jsonBytes the length of the frame's JSON
+   */
+  public record Encoded(List<byte[]> parts, int jsonBytes) {
+    /**
+     * Copies the list.
+     *
+     * @param parts the plaintexts in order
+     * @param jsonBytes the length of the frame's JSON
+     */
+    public Encoded {
+      parts = List.copyOf(parts);
+    }
+  }
+
+  /**
+   * Reads transport plaintexts back into frames and chunks, joining parts. One per connection and direction; not safe
+   * for several threads at once.
+   */
+  public static final class Reader {
+    private final long maxJsonBytes;
+    private ByteArrayOutputStream pending;
+
+    /**
+     * Makes a reader.
+     *
+     * @param maxJsonBytes the longest JSON frame taken; longer is a protocol violation
+     */
+    public Reader(long maxJsonBytes) {
+      this.maxJsonBytes = maxJsonBytes;
+    }
+
+    /**
+     * Reads one plaintext.
+     *
+     * @param plaintext a decrypted transport message
+     * @return a {@link Frame}, a {@link Chunk}, or {@code null} when a JSON frame is not complete yet
+     * @throws ProtocolViolation if it cannot be read
+     */
+    public Object read(byte[] plaintext) {
+      if (plaintext.length == 0) {
+        throw new ProtocolViolation("an empty frame");
+      }
+      byte kind = plaintext[0];
+      if (pending != null && kind != JSON && kind != JSON_PART) {
+        throw new ProtocolViolation("a frame came between the parts of a JSON frame");
+      }
+      return switch (kind) {
+        case JSON_PART -> {
+          append(plaintext);
+          yield null;
+        }
+        case JSON -> {
+          byte[] json;
+          if (pending == null) {
+            json = Arrays.copyOfRange(plaintext, 1, plaintext.length);
+          } else {
+            append(plaintext);
+            json = pending.toByteArray();
+            pending = null;
+          }
+          yield parse(json);
+        }
+        case BINARY -> chunk(plaintext);
+        default -> throw new ProtocolViolation("unknown frame kind 0x" + Integer.toHexString(kind & 0xff));
+      };
+    }
+
+    private void append(byte[] plaintext) {
+      if (pending == null) {
+        pending = new ByteArrayOutputStream();
+      }
+      if (pending.size() + plaintext.length - 1 > maxJsonBytes) {
+        throw new ProtocolViolation("a JSON frame longer than " + maxJsonBytes + " bytes");
+      }
+      pending.write(plaintext, 1, plaintext.length - 1);
+    }
+
+    private static Frame parse(byte[] json) {
+      try {
+        return MAPPER.readValue(json, Frame.class);
+      } catch (JacksonException e) {
+        throw new ProtocolViolation("a frame that does not read: " + e.getOriginalMessage(), e);
+      }
+    }
+
+    private static Chunk chunk(byte[] plaintext) {
+      if (plaintext.length < 1 + Chunk.HEADER_BYTES) {
+        throw new ProtocolViolation("a chunk shorter than its header");
+      }
+      ByteBuffer in = ByteBuffer.wrap(plaintext, 1, plaintext.length - 1);
+      UUID id = new UUID(in.getLong(), in.getLong());
+      int attachment = in.getInt();
+      long offset = Integer.toUnsignedLong(in.getInt());
+      if (attachment < 0) {
+        throw new ProtocolViolation("a chunk with an attachment index past 2^31");
+      }
+      return new Chunk(id, attachment, offset, in.slice());
+    }
+  }
+}

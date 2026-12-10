@@ -1,0 +1,92 @@
+package com.modcron.bridge.protocol;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.modcron.bridge.protocol.Frame.Ack;
+import com.modcron.bridge.protocol.Frame.Hello;
+import com.modcron.bridge.protocol.Frame.Kind;
+import com.modcron.bridge.protocol.Frame.Msg;
+import com.modcron.bridge.protocol.Frame.Result;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
+
+class FrameCodecTest {
+  private static final UUID ID = UUID.fromString("0189c6e2-5d1f-7a3b-9c4d-5e6f708192a3");
+
+  @Test
+  void aHelloIsWrittenAsTheProtocolSays() {
+    Hello hello = new Hello(1, Kind.APP, "app-1", "investor-site", "modcron-bridge-java/0.1.0", 64L << 20, 4L << 20,
+        null);
+    byte[] plaintext = FrameCodec.encode(hello).parts().getFirst();
+    assertThat(plaintext[0]).isEqualTo(FrameCodec.JSON);
+    assertThat(new String(plaintext, 1, plaintext.length - 1, StandardCharsets.UTF_8)).isEqualTo(
+        "{\"t\":\"hello\",\"protocol\":1,\"kind\":\"app\",\"id\":\"app-1\",\"name\":\"investor-site\","
+            + "\"software\":\"modcron-bridge-java/0.1.0\",\"maxMessageBytes\":67108864,\"windowBytes\":4194304}");
+    assertThat(new FrameCodec.Reader(1 << 20).read(plaintext)).isEqualTo(hello);
+  }
+
+  @Test
+  void anAckUsesTheWireNames() {
+    byte[] plaintext = FrameCodec.encode(new Ack(ID, Result.UNKNOWN_NAME, "nothing takes 'x'")).parts().getFirst();
+    String json = new String(plaintext, 1, plaintext.length - 1, StandardCharsets.UTF_8);
+    assertThat(json).isEqualTo("{\"t\":\"ack\",\"id\":\"" + ID + "\",\"result\":\"unknown-name\","
+        + "\"words\":\"nothing takes 'x'\"}");
+  }
+
+  @Test
+  void aLongMessageTravelsInPartsAndReadsBack() {
+    ObjectNode payload = FrameCodec.mapper().createObjectNode();
+    payload.put("text", "x".repeat(200_000));
+    Msg msg = new Msg(ID, "signup", false, null, payload, Map.of("a", "b"), 0, "trace-1",
+        List.of(new Frame.Hop("app-1", "investor-site", Kind.APP, "event signup", Instant.parse("2026-12-10T23:00:00Z"))),
+        List.of(new Frame.AttachmentInfo("cv.pdf", "application/pdf", 10, "ab")));
+    FrameCodec.Encoded encoded = FrameCodec.encode(msg);
+    assertThat(encoded.parts()).hasSize(4);
+    assertThat(encoded.parts()).allSatisfy(p -> assertThat(p.length).isLessThanOrEqualTo(65_519));
+    FrameCodec.Reader reader = new FrameCodec.Reader(1 << 20);
+    for (int i = 0; i < 3; i++) {
+      assertThat(encoded.parts().get(i)[0]).isEqualTo(FrameCodec.JSON_PART);
+      assertThat(reader.read(encoded.parts().get(i))).isNull();
+    }
+    assertThat(reader.read(encoded.parts().get(3))).isEqualTo(msg);
+  }
+
+  @Test
+  void aTooLongFrameIsAViolation() {
+    ObjectNode payload = FrameCodec.mapper().createObjectNode();
+    payload.put("text", "x".repeat(200_000));
+    FrameCodec.Encoded encoded = FrameCodec.encode(new Msg(ID, "a", false, null, payload, null, 0, null, null, null));
+    FrameCodec.Reader reader = new FrameCodec.Reader(100_000);
+    reader.read(encoded.parts().get(0));
+    assertThatThrownBy(() -> reader.read(encoded.parts().get(1))).isInstanceOf(ProtocolViolation.class);
+  }
+
+  @Test
+  void aChunkReadsBack() {
+    byte[] data = {1, 2, 3, 4};
+    byte[] plaintext = FrameCodec.encode(new Chunk(ID, 2, 0xFFFF_0000L, ByteBuffer.wrap(data)));
+    Chunk read = (Chunk) new FrameCodec.Reader(100).read(plaintext);
+    assertThat(read.messageId()).isEqualTo(ID);
+    assertThat(read.attachment()).isEqualTo(2);
+    assertThat(read.offset()).isEqualTo(0xFFFF_0000L);
+    byte[] got = new byte[read.data().remaining()];
+    read.data().get(got);
+    assertThat(got).isEqualTo(data);
+  }
+
+  @Test
+  void unknownFieldsAreIgnoredAndUnknownFramesRefused() {
+    FrameCodec.Reader reader = new FrameCodec.Reader(1000);
+    byte[] withExtra = "J{\"t\":\"ping\",\"at\":\"2026-12-10T23:00:00Z\",\"new\":1}".getBytes(StandardCharsets.UTF_8);
+    assertThat(reader.read(withExtra)).isEqualTo(new Frame.Ping(Instant.parse("2026-12-10T23:00:00Z")));
+    byte[] unknown = "J{\"t\":\"dance\"}".getBytes(StandardCharsets.UTF_8);
+    assertThatThrownBy(() -> reader.read(unknown)).isInstanceOf(ProtocolViolation.class);
+  }
+}
