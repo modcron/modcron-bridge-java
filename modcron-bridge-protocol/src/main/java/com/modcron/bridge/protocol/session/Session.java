@@ -1,0 +1,419 @@
+package com.modcron.bridge.protocol.session;
+
+import com.modcron.bridge.protocol.Chunk;
+import com.modcron.bridge.protocol.Frame;
+import com.modcron.bridge.protocol.Frame.Bye;
+import com.modcron.bridge.protocol.Frame.Hello;
+import com.modcron.bridge.protocol.Frame.Ping;
+import com.modcron.bridge.protocol.Frame.Pong;
+import com.modcron.bridge.protocol.FrameCodec;
+import com.modcron.bridge.protocol.ProtocolViolation;
+import com.modcron.bridge.protocol.noise.NoiseHandshake;
+import com.modcron.bridge.protocol.noise.NoiseTransport;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.time.Instant;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.ReentrantLock;
+
+/**
+ * One connection of a bridge, from this side: the Noise handshake, the pairing checks, the {@code hello}s and the
+ * version check, then frames both ways, with liveness. Delivery (acknowledgements, resending, the window) is the
+ * side's business, above this.
+ *
+ * <p>{@link #received(ByteBuffer)} and {@link #linkClosed(String)} are called by whatever hosts the WebSocket, one at a
+ * time; {@link #send(Frame)} and {@link #send(Chunk)} may be called by any thread.
+ */
+public final class Session {
+  /** The protocol version this code speaks. */
+  public static final int PROTOCOL_VERSION = 1;
+
+  /** The Noise prologue. It carries no version, so that a mismatch can be refused in words. */
+  public static final byte[] PROLOGUE = "modcron-bridge".getBytes(StandardCharsets.US_ASCII);
+
+  private static final long JSON_SLACK_BYTES = 1L << 20;
+
+  private enum State { HANDSHAKE, HELLO, OPEN, CLOSED }
+
+  private final boolean connecting;
+  private final Link link;
+  private final Pairing pairing;
+  private final SessionListener listener;
+  private final Hello ownHello;
+  private final Timing timing;
+  private final NoiseHandshake handshake;
+  private final FrameCodec.Reader reader;
+  private final ReentrantLock sendLock = new ReentrantLock();
+  private final Object stateLock = new Object();
+  private final ScheduledFuture<?> liveness;
+
+  private volatile State state = State.HANDSHAKE;
+  private volatile long lastSentNanos;
+  private volatile long lastReceivedNanos;
+  private final long startedNanos;
+  private NoiseTransport transport;
+  private byte[] otherStaticKey;
+  private Pairing.Verdict verdict;
+  private volatile Hello otherHello;
+  private String byeReason;
+  private volatile String closeReason;
+
+  private Session(boolean connecting, Link link, Pairing pairing, SessionListener listener, Hello ownHello,
+      Timing timing, ScheduledExecutorService scheduler, SecureRandom random) {
+    this.connecting = connecting;
+    this.link = link;
+    this.pairing = pairing;
+    this.listener = listener;
+    this.ownHello = ownHello;
+    this.timing = timing;
+    this.handshake = connecting
+        ? NoiseHandshake.initiator(PROLOGUE, pairing.ownKeys(), random)
+        : NoiseHandshake.responder(PROLOGUE, pairing.ownKeys(), random);
+    this.reader = new FrameCodec.Reader(ownHello.maxMessageBytes() + JSON_SLACK_BYTES);
+    this.startedNanos = System.nanoTime();
+    this.lastSentNanos = startedNanos;
+    this.lastReceivedNanos = startedNanos;
+    long tick = Math.max(20, timing.pingAfter().toMillis() / 3);
+    this.liveness = scheduler.scheduleWithFixedDelay(this::checkLiveness, tick, tick, TimeUnit.MILLISECONDS);
+  }
+
+  /**
+   * Starts a session as the connecting side, on a link just opened: sends the first handshake message.
+   *
+   * @param link the new connection
+   * @param pairing this side's pairing with the side it connects to
+   * @param listener told what happens
+   * @param ownHello this side's {@code hello}, without a token (the session adds it when pasting)
+   * @param timing liveness times
+   * @param scheduler runs liveness checks
+   * @param random for the ephemeral key
+   * @return the session
+   */
+  public static Session connecting(Link link, Pairing pairing, SessionListener listener, Hello ownHello,
+      Timing timing, ScheduledExecutorService scheduler, SecureRandom random) {
+    Session session = new Session(true, link, pairing, listener, ownHello, timing, scheduler, random);
+    session.sendRaw(session.handshake.writeMessage(new byte[0]));
+    return session;
+  }
+
+  /**
+   * Starts a session as the listening side, on a link just accepted: waits for the first handshake message.
+   *
+   * @param link the new connection
+   * @param pairing this side's pairing
+   * @param listener told what happens
+   * @param ownHello this side's {@code hello}, without a token
+   * @param timing liveness times
+   * @param scheduler runs liveness checks
+   * @param random for the ephemeral key
+   * @return the session
+   */
+  public static Session listening(Link link, Pairing pairing, SessionListener listener, Hello ownHello,
+      Timing timing, ScheduledExecutorService scheduler, SecureRandom random) {
+    return new Session(false, link, pairing, listener, ownHello, timing, scheduler, random);
+  }
+
+  /** {@return whether both hellos have passed and the session is not closed} */
+  public boolean isOpen() {
+    return state == State.OPEN;
+  }
+
+  /** {@return whether the session is over} */
+  public boolean isClosed() {
+    return state == State.CLOSED;
+  }
+
+  /** {@return the other side's hello, or null before it arrived} */
+  public Hello otherHello() {
+    return otherHello;
+  }
+
+  /** {@return the other side's static public key, or null before the handshake is complete} */
+  public byte[] otherStaticKey() {
+    return otherStaticKey == null ? null : otherStaticKey.clone();
+  }
+
+  /** {@return the window for what this side sends: the smaller of the two hellos' windowBytes} */
+  public long windowBytes() {
+    Hello other = otherHello;
+    return other == null ? ownHello.windowBytes() : Math.min(ownHello.windowBytes(), other.windowBytes());
+  }
+
+  /** {@return why the session closed, or null while it is not closed} */
+  public String closeReason() {
+    return closeReason;
+  }
+
+  /**
+   * Sends a frame. Its parts go out together; frames from several threads do not mix.
+   *
+   * @param frame the frame
+   * @return the bytes of its JSON
+   * @throws SessionClosed if the session is closed (or closes while sending)
+   */
+  public int send(Frame frame) {
+    FrameCodec.Encoded encoded = FrameCodec.encode(frame);
+    sendLock.lock();
+    try {
+      for (byte[] part : encoded.parts()) {
+        sendEncrypted(part);
+      }
+    } finally {
+      sendLock.unlock();
+    }
+    return encoded.jsonBytes();
+  }
+
+  /**
+   * Sends an attachment chunk.
+   *
+   * @param chunk the chunk
+   * @throws SessionClosed if the session is closed (or closes while sending)
+   */
+  public void send(Chunk chunk) {
+    byte[] plaintext = FrameCodec.encode(chunk);
+    sendLock.lock();
+    try {
+      sendEncrypted(plaintext);
+    } finally {
+      sendLock.unlock();
+    }
+  }
+
+  /**
+   * Closes on purpose: sends {@code bye} with the reason (when the transport is up) and closes the link.
+   *
+   * @param reason why, in words
+   */
+  public void close(String reason) {
+    if (state == State.CLOSED) {
+      return;
+    }
+    if (transport != null) {
+      try {
+        if (sendLock.tryLock(1, TimeUnit.SECONDS)) {
+          try {
+            send(new Bye(reason));
+          } finally {
+            sendLock.unlock();
+          }
+        }
+      } catch (SessionClosed e) {
+        // already going: nothing more to say
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+    }
+    finish(reason);
+  }
+
+  /**
+   * One binary WebSocket message arrived.
+   *
+   * @param message the whole message
+   */
+  public void received(ByteBuffer message) {
+    if (state == State.CLOSED) {
+      return;
+    }
+    lastReceivedNanos = System.nanoTime();
+    byte[] bytes = new byte[message.remaining()];
+    message.get(bytes);
+    try {
+      if (state == State.HANDSHAKE) {
+        handshakeMessage(bytes);
+      } else {
+        Object read = reader.read(transport.decrypt(bytes));
+        if (read instanceof Frame frame) {
+          frame(frame);
+        } else if (read instanceof Chunk chunk) {
+          if (state != State.OPEN) {
+            throw new ProtocolViolation("a chunk before the hellos");
+          }
+          listener.chunk(this, chunk);
+        }
+      }
+    } catch (ProtocolViolation e) {
+      close("protocol broken: " + e.getMessage());
+    } catch (SessionClosed e) {
+      finish(e.getMessage());
+    }
+  }
+
+  /**
+   * The WebSocket closed.
+   *
+   * @param reason why, as the WebSocket library says, or null
+   */
+  public void linkClosed(String reason) {
+    finish(byeReason != null ? byeReason
+        : reason == null || reason.isBlank() ? "the connection closed" : "the connection closed: " + reason);
+  }
+
+  private void handshakeMessage(byte[] bytes) {
+    handshake.readMessage(bytes);
+    if (!connecting && !handshake.isComplete()) {
+      sendRaw(handshake.writeMessage(new byte[0]));
+    } else if (connecting) {
+      sendRaw(handshake.writeMessage(new byte[0]));
+    }
+    if (handshake.isComplete()) {
+      transport = handshake.split();
+      otherStaticKey = handshake.remoteStaticKey();
+      state = State.HELLO;
+      verdict = pairing.check(otherStaticKey);
+      switch (verdict) {
+        case Pairing.Verdict.Refuse refuse -> close(refuse.words());
+        case Pairing.Verdict.Paste paste -> send(withToken(paste.token()));
+        case Pairing.Verdict.Pinned pinned -> send(ownHello);
+        case Pairing.Verdict.Make make -> {
+          // the paster speaks first
+        }
+      }
+    }
+  }
+
+  private void frame(Frame frame) {
+    switch (frame) {
+      case Bye bye -> {
+        byeReason = bye.reason() == null || bye.reason().isBlank() ? "the other side closed" : bye.reason();
+        finish(byeReason);
+      }
+      case Hello hello -> hello(hello);
+      case Ping ping -> {
+        requireOpen();
+        send(new Pong(Instant.now()));
+      }
+      case Pong pong -> requireOpen();
+      default -> {
+        requireOpen();
+        listener.frame(this, frame);
+      }
+    }
+  }
+
+  private void hello(Hello hello) {
+    if (state != State.HELLO) {
+      throw new ProtocolViolation("a second hello");
+    }
+    otherHello = hello;
+    if (hello.protocol() != PROTOCOL_VERSION) {
+      String older = hello.protocol() > PROTOCOL_VERSION ? ownHello.name() : hello.name();
+      close(hello.name() + " speaks bridge protocol " + hello.protocol() + "; " + ownHello.name() + " speaks "
+          + PROTOCOL_VERSION + ": update " + older);
+      return;
+    }
+    switch (verdict) {
+      case Pairing.Verdict.Make make -> {
+        String words = pairing.acceptToken(otherStaticKey, hello);
+        if (words != null) {
+          close(words);
+          return;
+        }
+        send(ownHello);
+      }
+      case Pairing.Verdict.Paste paste -> pairing.paired(otherStaticKey, hello);
+      default -> {
+        // a later connection: nothing to pin
+      }
+    }
+    synchronized (stateLock) {
+      if (state != State.HELLO) {
+        return;
+      }
+      state = State.OPEN;
+    }
+    listener.opened(this, hello);
+  }
+
+  private Hello withToken(String token) {
+    return new Hello(ownHello.protocol(), ownHello.kind(), ownHello.id(), ownHello.name(), ownHello.software(),
+        ownHello.maxMessageBytes(), ownHello.windowBytes(), token);
+  }
+
+  private void requireOpen() {
+    if (state != State.OPEN) {
+      throw new ProtocolViolation("a frame before the hellos");
+    }
+  }
+
+  private void sendEncrypted(byte[] plaintext) {
+    if (state == State.CLOSED) {
+      throw new SessionClosed(closeReason);
+    }
+    sendRaw(transport.encrypt(plaintext));
+  }
+
+  private void sendRaw(byte[] message) {
+    sendLock.lock();
+    try {
+      if (state == State.CLOSED) {
+        throw new SessionClosed(closeReason);
+      }
+      link.send(ByteBuffer.wrap(message)).get(timing.goneAfter().toMillis(), TimeUnit.MILLISECONDS);
+      lastSentNanos = System.nanoTime();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      finish("interrupted while sending");
+      throw new SessionClosed(closeReason);
+    } catch (ExecutionException e) {
+      finish("the connection failed: " + e.getCause().getMessage());
+      throw new SessionClosed(closeReason);
+    } catch (TimeoutException e) {
+      finish("the other side took nothing for " + timing.goneAfter().toSeconds() + " s");
+      throw new SessionClosed(closeReason);
+    } finally {
+      sendLock.unlock();
+    }
+  }
+
+  private void checkLiveness() {
+    if (state == State.CLOSED) {
+      return;
+    }
+    long now = System.nanoTime();
+    long gone = timing.goneAfter().toNanos();
+    if (state != State.OPEN && now - startedNanos > gone) {
+      finish("the handshake did not finish within " + timing.goneAfter().toSeconds() + " s");
+    } else if (now - lastReceivedNanos > gone) {
+      finish("the other side is gone: nothing heard for " + timing.goneAfter().toSeconds() + " s");
+    } else if (state == State.OPEN && now - lastSentNanos > timing.pingAfter().toNanos()
+        && sendLock.tryLock()) {
+      try {
+        send(new Ping(Instant.now()));
+      } catch (SessionClosed e) {
+        // finished already
+      } finally {
+        sendLock.unlock();
+      }
+    }
+  }
+
+  private void finish(String reason) {
+    synchronized (stateLock) {
+      if (state == State.CLOSED) {
+        return;
+      }
+      state = State.CLOSED;
+      closeReason = reason;
+    }
+    liveness.cancel(false);
+    try {
+      link.close(reason);
+    } finally {
+      listener.closed(this, reason);
+    }
+  }
+
+  @Override
+  public String toString() {
+    Hello other = otherHello;
+    return "Session[" + (connecting ? "connecting" : "listening") + ", " + state
+        + (other == null ? "" : ", other side " + other.name()) + "]";
+  }
+}

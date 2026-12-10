@@ -1,0 +1,220 @@
+package com.modcron.bridge.protocol.session;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.modcron.bridge.protocol.Chunk;
+import com.modcron.bridge.protocol.Frame;
+import com.modcron.bridge.protocol.Frame.Hello;
+import com.modcron.bridge.protocol.Frame.Kind;
+import com.modcron.bridge.protocol.Frame.Withdraw;
+import java.net.URI;
+import java.nio.ByteBuffer;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+class SessionTest {
+  private static final SecureRandom RANDOM = new SecureRandom();
+  private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2);
+  private final Timing timing = new Timing(Duration.ofMillis(200), Duration.ofMillis(800));
+
+  @AfterEach
+  void stop() {
+    scheduler.shutdownNow();
+  }
+
+  static Hello hello(String name, Kind kind, int protocol) {
+    return new Hello(protocol, kind, name + "-id", name, "test/1", 1L << 20, 1L << 16, null);
+  }
+
+  /** Records what a session tells its side. */
+  static final class Recorder implements SessionListener {
+    final CompletableFuture<Hello> opened = new CompletableFuture<>();
+    final CompletableFuture<String> closed = new CompletableFuture<>();
+    final List<Object> received = new CopyOnWriteArrayList<>();
+
+    @Override
+    public void opened(Session session, Hello other) {
+      opened.complete(other);
+    }
+
+    @Override
+    public void frame(Session session, Frame frame) {
+      received.add(frame);
+    }
+
+    @Override
+    public void chunk(Session session, Chunk chunk) {
+      received.add(chunk);
+    }
+
+    @Override
+    public void closed(Session session, String reason) {
+      closed.complete(reason);
+    }
+  }
+
+  record Pair(Session connecting, Recorder connectingSide, Session listening, Recorder listeningSide,
+      List<MemoryLink> links) {}
+
+  Pair connect(MemoryPairing connecting, Hello connectingHello, MemoryPairing listening, Hello listeningHello) {
+    MemoryLink[] links = MemoryLink.pair();
+    Recorder c = new Recorder();
+    Recorder l = new Recorder();
+    Session listeningSession = Session.listening(links[1], listening, l, listeningHello, timing, scheduler, RANDOM);
+    links[0].deliverTo(listeningSession);
+    // the connecting session sends its first message as it starts: the far end must be known first
+    MemoryLink back = links[1];
+    Session connectingSession = Session.connecting(links[0], connecting, new SessionListener() {
+      @Override
+      public void opened(Session session, Hello other) {
+        c.opened(session, other);
+      }
+
+      @Override
+      public void frame(Session session, Frame frame) {
+        c.frame(session, frame);
+      }
+
+      @Override
+      public void chunk(Session session, Chunk chunk) {
+        c.chunk(session, chunk);
+      }
+
+      @Override
+      public void closed(Session session, String reason) {
+        c.closed(session, reason);
+      }
+    }, connectingHello, timing, scheduler, RANDOM);
+    back.deliverTo(connectingSession);
+    return new Pair(connectingSession, c, listeningSession, l, List.of(links));
+  }
+
+  @Test
+  void aCodeMadeByTheListeningSidePairsAndLaterConnectionsUseThePinnedKeys() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(URI.create("ws://localhost/modcron-bridge")));
+
+    Pair first = connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
+    assertThat(first.connectingSide().opened.get(5, TimeUnit.SECONDS).name()).isEqualTo("investor-site");
+    assertThat(first.listeningSide().opened.get(5, TimeUnit.SECONDS).name()).isEqualTo("modcron-1");
+    assertThat(app.isPaired()).isTrue();
+    assertThat(server.isPaired()).isTrue();
+
+    UUID id = UUID.randomUUID();
+    first.connecting().send(new Withdraw(id));
+    first.connecting().send(new Chunk(id, 0, 0, ByteBuffer.wrap(new byte[] {7})));
+    awaitSize(first.listeningSide().received, 2);
+    assertThat(first.listeningSide().received.getFirst()).isEqualTo(new Withdraw(id));
+    first.connecting().close("done");
+    assertThat(first.listeningSide().closed.get(5, TimeUnit.SECONDS)).isEqualTo("done");
+
+    Pair later = connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
+    assertThat(later.connectingSide().opened.get(5, TimeUnit.SECONDS).name()).isEqualTo("investor-site");
+    assertThat(later.listeningSide().opened.get(5, TimeUnit.SECONDS).token()).isNull();
+  }
+
+  @Test
+  void aCodeMadeByTheConnectingSidePairsToo() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    app.paste(server.make(null));
+    Pair first = connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
+    assertThat(first.connectingSide().opened.get(5, TimeUnit.SECONDS).token()).isNotNull();
+    assertThat(first.listeningSide().opened.get(5, TimeUnit.SECONDS).token()).isNull();
+    assertThat(app.isPaired()).isTrue();
+    assertThat(server.isPaired()).isTrue();
+  }
+
+  @Test
+  void aCodeIsUsedOnce() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    var code = app.make(null);
+    server.paste(code);
+    connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1))
+        .listeningSide().opened.get(5, TimeUnit.SECONDS);
+    MemoryPairing intruder = new MemoryPairing("intruder");
+    intruder.paste(code);
+    Pair again = connect(intruder, hello("intruder", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
+    assertThat(again.connectingSide().closed.get(5, TimeUnit.SECONDS)).isEqualTo("not paired with this side: pair again");
+  }
+
+  @Test
+  void anExpiredCodeIsRefusedInWords() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    app.now = app.now.plusSeconds(601);
+    Pair pair = connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
+    assertThat(pair.connectingSide().closed.get(5, TimeUnit.SECONDS))
+        .isEqualTo("this pairing code was used or has expired: make a new one");
+    assertThat(app.isPaired()).isFalse();
+  }
+
+  @Test
+  void anUnpairedKeyIsRefusedInWords() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1))
+        .listeningSide().opened.get(5, TimeUnit.SECONDS);
+    app.unpair();
+    Pair pair = connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
+    assertThat(pair.connectingSide().closed.get(5, TimeUnit.SECONDS))
+        .isEqualTo("not paired with this side: pair again");
+    assertThat(pair.listeningSide().opened).isNotDone();
+  }
+
+  @Test
+  void aVersionMismatchIsRefusedInWordsBothWays() throws Exception {
+    for (boolean newerConnects : new boolean[] {true, false}) {
+      MemoryPairing app = new MemoryPairing("investor-site");
+      MemoryPairing server = new MemoryPairing("modcron-1");
+      server.paste(app.make(null));
+      Pair pair = connect(server, hello("modcron-1", Kind.SERVER, newerConnects ? 2 : 1), app,
+          hello("investor-site", Kind.APP, newerConnects ? 1 : 2));
+      String expected = newerConnects
+          ? "modcron-1 speaks bridge protocol 2; investor-site speaks 1: update investor-site"
+          : "investor-site speaks bridge protocol 2; modcron-1 speaks 1: update modcron-1";
+      Recorder older = newerConnects ? pair.listeningSide() : pair.connectingSide();
+      Recorder newer = newerConnects ? pair.connectingSide() : pair.listeningSide();
+      assertThat(newer.closed.get(5, TimeUnit.SECONDS)).isEqualTo(expected);
+      assertThat(older.closed.get(5, TimeUnit.SECONDS)).isEqualTo(expected);
+      assertThat(older.opened).isNotDone();
+    }
+  }
+
+  @Test
+  void pingsKeepAQuietSessionAliveAndSilenceEndsIt() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    Pair pair = connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
+    pair.listeningSide().opened.get(5, TimeUnit.SECONDS);
+    Thread.sleep(2_000);
+    assertThat(pair.connecting().isOpen()).isTrue();
+    assertThat(pair.listening().isOpen()).isTrue();
+    pair.links().get(0).muted = true;
+    pair.links().get(1).muted = true;
+    assertThat(pair.connectingSide().closed.get(5, TimeUnit.SECONDS)).startsWith("the other side is gone");
+    assertThat(pair.listeningSide().closed.get(5, TimeUnit.SECONDS)).startsWith("the other side is gone");
+  }
+
+  private static void awaitSize(List<?> list, int size) throws InterruptedException {
+    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (list.size() < size && System.nanoTime() < end) {
+      Thread.sleep(10);
+    }
+    assertThat(list).hasSizeGreaterThanOrEqualTo(size);
+  }
+}
