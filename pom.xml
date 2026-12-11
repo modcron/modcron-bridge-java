@@ -22,7 +22,7 @@
   <modules>
     <module>modcron-bridge-protocol</module>
     <module>modcron-bridge</module>
-    <!-- <module>modcron-bridge-spring-boot-starter</module> -->
+    <module>modcron-bridge-spring-boot-starter</module>
   </modules>
 
   <properties>
@@ -46,6 +46,19 @@
         <groupId>com.modcron</groupId>
         <artifactId>modcron-bridge</artifactId>
         <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.modcron</groupId>
+        <artifactId>modcron-bridge</artifactId>
+        <version>${project.version}</version>
+        <type>test-jar</type>
+      </dependency>
+      <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-dependencies</artifactId>
+        <version>${spring-boot.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
       </dependency>
       <dependency>
         <groupId>tools.jackson</groupId>
