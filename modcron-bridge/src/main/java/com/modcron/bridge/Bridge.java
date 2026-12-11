@@ -289,14 +289,16 @@ public final class Bridge implements AutoCloseable {
   }
 
   /**
-   * Takes a pairing code made in Modcron (this side is the paster). Ends the current pairing, if any.
+   * Takes a pairing code made in Modcron (this side is the paster). Ends the current pairing, if any. Taking the same
+   * code again does nothing, so a code kept in a setting pairs once.
    *
    * @param code the code as pasted
    * @throws IllegalArgumentException with words, if it is not a code, is damaged or has expired
    */
   public void pairWith(String code) {
-    pairing.paste(PairingCode.parse(code));
-    dropSession("a pairing code was pasted here");
+    if (pairing.paste(PairingCode.parse(code))) {
+      dropSession("a pairing code was pasted here");
+    }
   }
 
   /** Forgets the other side: its next connection is refused ("not paired"). Events keep waiting in the outbox. */
@@ -314,6 +316,32 @@ public final class Bridge implements AutoCloseable {
    */
   public Session accept(Link link) {
     return Session.listening(link, pairing, sessionListener, hello, timing, scheduler, random);
+  }
+
+  /**
+   * Adds handlers after the start, and tells Modcron what this side now takes.
+   *
+   * @param targets objects with {@link BridgeHandler} methods
+   */
+  public void addHandlers(Object... targets) {
+    for (Object target : targets) {
+      if (declarations.addHandlers(target) == 0) {
+        throw new IllegalArgumentException(target.getClass().getName() + " has no @BridgeHandler methods");
+      }
+    }
+    sendOffers();
+  }
+
+  /**
+   * Adds event types after the start, and tells Modcron what this side now sends.
+   *
+   * @param types records annotated {@link BridgeEvent}
+   */
+  public void addEvents(Class<?>... types) {
+    for (Class<?> type : types) {
+      declarations.addEvent(type);
+    }
+    sendOffers();
   }
 
   /**

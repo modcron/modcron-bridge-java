@@ -31,7 +31,7 @@ class BridgeTest {
   record CreditCheck(String company, int score) {}
 
   /** The app's handlers. */
-  public static final class Invites {
+  public static class Invites {
     final List<String> made = new CopyOnWriteArrayList<>();
 
     @BridgeHandler(name = "create-invite", description = "Makes an invite link for an email address")
@@ -115,6 +115,29 @@ class BridgeTest {
     modcron.send("create-invite", new InviteRequest("c@example.com"));
     awaitTrue(() -> invites.made.size() == 2);
     assertThat(app.status().otherSideTakes()).extracting(Frame.Take::name).containsExactlyInAnyOrder("signup", "credit-check");
+  }
+
+  @Test
+  void handlersAreFoundThroughASubclassAndTheSameCodeIsTakenOnce() throws Exception {
+    Invites proxied = new Invites() {
+      @Override
+      public InviteLink createInvite(InviteRequest request, BridgeContext context) {
+        return super.createInvite(request, context);
+      }
+    };
+    Flows flows = new Flows();
+    app = Bridge.builder().name("investor-site").dataDir(dir.resolve("app")).handlers(proxied).build();
+    modcron = new StandInModcron(StandInModcron.Settings.of("modcron-1", dir.resolve("modcron")),
+        new MemoryWire(() -> app, 50), flows);
+    String code = modcron.makeCode().text();
+    app.pairWith(code);
+    modcron.start();
+    modcron.awaitUp(Duration.ofSeconds(5));
+    awaitTrue(() -> app.status().isUp());
+    app.pairWith(code);
+    assertThat(app.status().isUp()).isTrue();
+    modcron.send("create-invite", new InviteRequest("d@example.com"));
+    awaitTrue(() -> proxied.made.size() == 1);
   }
 
   static void awaitTrue(java.util.function.BooleanSupplier condition) throws InterruptedException {

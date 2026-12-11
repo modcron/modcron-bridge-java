@@ -165,11 +165,8 @@ public final class Declarations {
    */
   public synchronized int addHandlers(Object target) {
     int found = 0;
-    for (Method method : target.getClass().getMethods()) {
+    for (Method method : handlerMethods(target.getClass())) {
       BridgeHandler annotation = method.getAnnotation(BridgeHandler.class);
-      if (annotation == null || Modifier.isStatic(method.getModifiers())) {
-        continue;
-      }
       if (handlers.containsKey(annotation.name())) {
         throw new IllegalArgumentException("two handlers named '" + annotation.name() + "'");
       }
@@ -195,6 +192,25 @@ public final class Declarations {
       found++;
     }
     return found;
+  }
+
+  /**
+   * The public {@link BridgeHandler} methods of a class and its superclasses, so that a subclass made by a proxy
+   * library (which does not copy annotations) still shows its handlers. A method overridden lower down is found once.
+   */
+  private static List<Method> handlerMethods(Class<?> type) {
+    List<Method> methods = new ArrayList<>();
+    Set<String> signatures = new HashSet<>();
+    for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
+      for (Method method : c.getDeclaredMethods()) {
+        if (method.isAnnotationPresent(BridgeHandler.class) && Modifier.isPublic(method.getModifiers())
+            && !Modifier.isStatic(method.getModifiers())
+            && signatures.add(method.getName() + java.util.Arrays.toString(method.getParameterTypes()))) {
+          methods.add(method);
+        }
+      }
+    }
+    return methods;
   }
 
   /**

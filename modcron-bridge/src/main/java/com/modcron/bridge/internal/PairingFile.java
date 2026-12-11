@@ -44,6 +44,7 @@ public final class PairingFile implements Pairing {
   private String otherName;
   private PairingCode made;
   private PairingCode pasted;
+  private String lastPastedToken;
 
   private PairingFile(Path file, String name, Clock clock, SecureRandom random) {
     this.file = file;
@@ -82,6 +83,7 @@ public final class PairingFile implements Pairing {
       otherName = json.path("otherName").asString(null);
       made = json.hasNonNull("made") ? PairingCode.parse(json.get("made").asString()) : null;
       pasted = json.hasNonNull("pasted") ? PairingCode.parse(json.get("pasted").asString()) : null;
+      lastPastedToken = json.path("lastPastedToken").asString(null);
     } catch (IOException e) {
       throw new UncheckedIOException("cannot read " + file, e);
     }
@@ -101,6 +103,9 @@ public final class PairingFile implements Pairing {
     }
     if (pasted != null) {
       json.put("pasted", pasted.text());
+    }
+    if (lastPastedToken != null) {
+      json.put("lastPastedToken", lastPastedToken);
     }
     try {
       Files.createDirectories(file.getParent());
@@ -157,11 +162,16 @@ public final class PairingFile implements Pairing {
   }
 
   /**
-   * Takes a code made by the other side; ends the current pairing.
+   * Takes a code made by the other side; ends the current pairing. Pasting the code pasted last again does nothing,
+   * so a code kept in a setting pairs once, not at every start.
    *
    * @param code the code
+   * @return whether it was taken (false: it was the code pasted last)
    */
-  public synchronized void paste(PairingCode code) {
+  public synchronized boolean paste(PairingCode code) {
+    if (code.tokenMatches(lastPastedToken)) {
+      return false;
+    }
     if (code.isExpired(clock.instant())) {
       throw new IllegalArgumentException("this pairing code has expired: make a new one");
     }
@@ -170,7 +180,9 @@ public final class PairingFile implements Pairing {
     otherName = null;
     made = null;
     pasted = code;
+    lastPastedToken = code.token();
     save();
+    return true;
   }
 
   /** Forgets the other side's key and any open code; makes a new key pair. */
