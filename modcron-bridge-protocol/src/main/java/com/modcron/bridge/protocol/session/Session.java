@@ -303,9 +303,7 @@ public final class Session {
     }
     otherHello = hello;
     if (hello.protocol() != PROTOCOL_VERSION) {
-      String older = hello.protocol() > PROTOCOL_VERSION ? ownHello.name() : hello.name();
-      close(hello.name() + " speaks bridge protocol " + hello.protocol() + "; " + ownHello.name() + " speaks "
-          + PROTOCOL_VERSION + ": update " + older);
+      close(versionWords(hello));
       return;
     }
     switch (verdict) {
@@ -329,6 +327,17 @@ public final class Session {
       state = State.OPEN;
     }
     listener.opened(this, hello);
+  }
+
+  /** The same words whichever side writes them: the newer side first. */
+  private String versionWords(Hello other) {
+    boolean otherNewer = other.protocol() > PROTOCOL_VERSION;
+    String newer = otherNewer ? other.name() : ownHello.name();
+    String older = otherNewer ? ownHello.name() : other.name();
+    int newerVersion = Math.max(other.protocol(), PROTOCOL_VERSION);
+    int olderVersion = Math.min(other.protocol(), PROTOCOL_VERSION);
+    return newer + " speaks bridge protocol " + newerVersion + "; " + older + " speaks " + olderVersion + ": update "
+        + older;
   }
 
   private Hello withToken(String token) {
@@ -365,7 +374,7 @@ public final class Session {
       finish("the connection failed: " + e.getCause().getMessage());
       throw new SessionClosed(closeReason);
     } catch (TimeoutException e) {
-      finish("the other side took nothing for " + timing.goneAfter().toSeconds() + " s");
+      finish("the other side took nothing for " + seconds(timing.goneAfter()));
       throw new SessionClosed(closeReason);
     } finally {
       sendLock.unlock();
@@ -379,9 +388,9 @@ public final class Session {
     long now = System.nanoTime();
     long gone = timing.goneAfter().toNanos();
     if (state != State.OPEN && now - startedNanos > gone) {
-      finish("the handshake did not finish within " + timing.goneAfter().toSeconds() + " s");
+      finish("the handshake did not finish within " + seconds(timing.goneAfter()));
     } else if (now - lastReceivedNanos > gone) {
-      finish("the other side is gone: nothing heard for " + timing.goneAfter().toSeconds() + " s");
+      finish("the other side is gone: nothing heard for " + seconds(timing.goneAfter()));
     } else if (state == State.OPEN && now - lastSentNanos > timing.pingAfter().toNanos()
         && sendLock.tryLock()) {
       try {
@@ -392,6 +401,10 @@ public final class Session {
         sendLock.unlock();
       }
     }
+  }
+
+  private static String seconds(java.time.Duration duration) {
+    return duration.toMillis() % 1000 == 0 ? duration.toSeconds() + " s" : duration.toMillis() + " ms";
   }
 
   private void finish(String reason) {

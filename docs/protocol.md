@@ -99,8 +99,8 @@ JSON frames have a `"t"` field naming them. Fields not listed are ignored by a r
 ## Rules
 
 - **Version (frozen).** A side whose `hello.protocol` it does not speak gets `bye` with words naming both sides and
-  both versions ("investor-site speaks bridge protocol 2; modcron-1 speaks 1: update the older side"), and the
-  connection closes. Neither side guesses.
+  both versions, the newer first, so that both sides say the same ("investor-site speaks bridge protocol 2; modcron-1
+  speaks 1: update modcron-1"), and the connection closes. Neither side guesses.
 - **Delivery.** A sender keeps every `msg` and `answer` until it is acknowledged, and sends it again after every
   reconnect until then, in the order first sent. A receiver remembers the ids it has taken (and the result it gave)
   for at least 24 hours, and answers a repeat with `repeat` (or the same `refused` words) without handing it on

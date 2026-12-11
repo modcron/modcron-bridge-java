@@ -277,7 +277,7 @@ class ProofTest {
       modcron.start();
       String expected = version == 2
           ? "modcron-1 speaks bridge protocol 2; test-app speaks 1: update test-app"
-          : "modcron-1 speaks bridge protocol 0; test-app speaks 1: update modcron-1";
+          : "test-app speaks bridge protocol 1; modcron-1 speaks 0: update modcron-1";
       awaitTrue(() -> modcron.closeReasons().contains(expected));
       awaitTrue(() -> expected.equals(app.status().reason()));
       assertThat(app.status().isUp()).isFalse();

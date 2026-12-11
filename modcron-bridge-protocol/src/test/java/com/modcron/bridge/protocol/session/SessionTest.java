@@ -206,8 +206,10 @@ class SessionTest {
     assertThat(pair.listening().isOpen()).isTrue();
     pair.links().get(0).muted = true;
     pair.links().get(1).muted = true;
-    assertThat(pair.connectingSide().closed.get(5, TimeUnit.SECONDS)).startsWith("the other side is gone");
-    assertThat(pair.listeningSide().closed.get(5, TimeUnit.SECONDS)).startsWith("the other side is gone");
+    assertThat(pair.connectingSide().closed.get(5, TimeUnit.SECONDS))
+        .contains("the other side is gone: nothing heard for 800 ms");
+    assertThat(pair.listeningSide().closed.get(5, TimeUnit.SECONDS))
+        .contains("the other side is gone: nothing heard for 800 ms");
   }
 
   private static void awaitSize(List<?> list, int size) throws InterruptedException {
