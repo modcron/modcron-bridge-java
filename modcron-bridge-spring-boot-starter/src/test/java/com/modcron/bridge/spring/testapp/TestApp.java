@@ -35,6 +35,30 @@ public class TestApp {
     /** Up and down events seen. */
     public final List<String> events = new CopyOnWriteArrayList<>();
 
+    private static final String JOURNAL = System.getProperty("testapp.journal");
+    private static java.io.FileOutputStream journalFile;
+
+    /**
+     * In a forked app, writes a line to the journal file and forces it to disk before the handler returns, so the
+     * test sees what was handed on even when the app is killed.
+     *
+     * @param line the line
+     */
+    static synchronized void write(String line) {
+      if (JOURNAL == null) {
+        return;
+      }
+      try {
+        if (journalFile == null) {
+          journalFile = new java.io.FileOutputStream(JOURNAL, true);
+        }
+        journalFile.write((line + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        journalFile.getFD().sync();
+      } catch (java.io.IOException e) {
+        throw new java.io.UncheckedIOException(e);
+      }
+    }
+
     /** Forgets everything (between tests). */
     public void clear() {
       handedOn.clear();
@@ -104,6 +128,7 @@ public class TestApp {
      */
     @BridgeHandler(name = "create-invite", description = "Makes an invite link for an email address")
     public InviteLink createInvite(InviteRequest request, BridgeContext context) {
+      Journal.write(context.messageId() + " " + request.seq() + " " + (context.isCall() ? "call" : "send"));
       RECORD.byId.computeIfAbsent(context.messageId(), id -> new AtomicInteger()).incrementAndGet();
       RECORD.handedOn.computeIfAbsent(context.isCall() ? "call" : "send", k -> new CopyOnWriteArrayList<>())
           .add(request.seq());
