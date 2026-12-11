@@ -162,7 +162,7 @@ public final class NoiseHandshake {
   }
 
   /** {@return the other side's static public key, once received (after the second message for the initiator, the third for the responder)} */
-  public byte[] remoteStaticKey() {
+  public byte[] otherStaticKey() {
     if (remoteStatic == null) {
       throw new IllegalStateException("the other side's static key has not arrived yet");
     }

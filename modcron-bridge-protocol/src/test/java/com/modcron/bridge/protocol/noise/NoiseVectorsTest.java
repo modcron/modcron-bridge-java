@@ -59,8 +59,8 @@ class NoiseVectorsTest {
             assertThat(HEX.formatHex(initiator.handshakeHash())).isEqualTo(vector.get("handshake_hash").asString());
           }
           assertThat(initiator.handshakeHash()).isEqualTo(responder.handshakeHash());
-          assertThat(initiator.remoteStaticKey()).isEqualTo(keys(vector, "resp_static").publicKey());
-          assertThat(responder.remoteStaticKey()).isEqualTo(keys(vector, "init_static").publicKey());
+          assertThat(initiator.otherStaticKey()).isEqualTo(keys(vector, "resp_static").publicKey());
+          assertThat(responder.otherStaticKey()).isEqualTo(keys(vector, "init_static").publicKey());
           initiatorTransport = initiator.split();
           responderTransport = responder.split();
         }

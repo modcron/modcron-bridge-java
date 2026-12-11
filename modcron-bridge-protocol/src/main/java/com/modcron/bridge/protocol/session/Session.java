@@ -264,7 +264,7 @@ public final class Session {
     }
     if (handshake.isComplete()) {
       transport = handshake.split();
-      otherStaticKey = handshake.remoteStaticKey();
+      otherStaticKey = handshake.otherStaticKey();
       state = State.HELLO;
       verdict = pairing.check(otherStaticKey);
       switch (verdict) {
