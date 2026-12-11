@@ -145,6 +145,28 @@ class ReliabilityTest {
    * @throws Exception if a check fails
    */
   String run(long seed) throws Exception {
+    try {
+      return runOnce(seed);
+    } finally {
+      // a failed run leaves nothing running behind it: the next explore seed, and the test JVM's end, must not wait
+      // on its threads
+      closeQuietly(modcron);
+      closeQuietly(app);
+    }
+  }
+
+  private static void closeQuietly(AutoCloseable side) {
+    if (side == null) {
+      return;
+    }
+    try {
+      side.close();
+    } catch (Exception e) {
+      System.out.println("reliability: closing after the run: " + e);
+    }
+  }
+
+  private String runOnce(long seed) throws Exception {
     final int events = 40_000;
     final int sends = 10_000;
     final int modcronCalls = 5_000;
@@ -162,7 +184,7 @@ class ReliabilityTest {
     List<Thread> threads = new ArrayList<>();
     threads.add(appSender("signup", events, progress, i -> new Signup(i, "u" + i + "@example.com")));
     threads.add(appSender("visit", events, progress, i -> new Visit(i, "/p/" + i)));
-    threads.add(Thread.ofPlatform().name("modcron-sends").start(() -> {
+    threads.add(Thread.ofPlatform().daemon().name("modcron-sends").start(() -> {
       for (int i = 0; i < sends; i++) {
         modcronLock.readLock().lock();
         try {
@@ -175,7 +197,7 @@ class ReliabilityTest {
     }));
     AtomicInteger modcronCallsAnswered = new AtomicInteger();
     AtomicInteger modcronCallsFailed = new AtomicInteger();
-    threads.add(Thread.ofPlatform().name("modcron-calls").start(() -> {
+    threads.add(Thread.ofPlatform().daemon().name("modcron-calls").start(() -> {
       for (int i = 0; i < modcronCalls; i++) {
         final int seq = i;
         var future = withModcron(m -> m.call("create-invite", new InviteRequest(seq, "y"), Duration.ofSeconds(2)));
@@ -193,7 +215,7 @@ class ReliabilityTest {
     AtomicInteger appCallsAnswered = new AtomicInteger();
     AtomicInteger appCallsFailed = new AtomicInteger();
     AtomicInteger appCallsOffline = new AtomicInteger();
-    threads.add(Thread.ofPlatform().name("app-calls").start(() -> {
+    threads.add(Thread.ofPlatform().daemon().name("app-calls").start(() -> {
       for (int i = 0; i < appCalls; i++) {
         appLock.readLock().lock();
         try {
@@ -285,8 +307,6 @@ class ReliabilityTest {
     assertThat(modcronCallsAnswered.get() + modcronCallsFailed.get()).isEqualTo(modcronCalls);
     assertThat(appCallsAnswered.get()).isGreaterThan(appCalls / 2);
     assertThat(modcronCallsAnswered.get()).isGreaterThan(modcronCalls / 2);
-    modcron.close();
-    app.close();
     return report;
   }
 
@@ -322,7 +342,7 @@ class ReliabilityTest {
 
   private Thread appSender(String name, int count, AtomicLong progress,
       java.util.function.IntFunction<Object> event) {
-    return Thread.ofPlatform().name("app-" + name).start(() -> {
+    return Thread.ofPlatform().daemon().name("app-" + name).start(() -> {
       for (int i = 0; i < count; i++) {
         while (true) {
           appLock.readLock().lock();
