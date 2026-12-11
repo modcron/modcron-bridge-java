@@ -1,24 +1,22 @@
 package com.modcron.bridge.protocol.session;
 
-import java.io.ByteArrayOutputStream;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Random;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
 /**
- * The connecting side's dialler: opens a WebSocket to the listening side with the JDK's own client, starts a session on
- * it, and when it closes connects again with backoff (1 s, doubling to at most 60 s, ±20 % jitter; back to 1 s once a
- * session has opened). An opening that gets no answer is given up after {@link #OPEN_TIMEOUT} and tried again, and
- * {@link #close()} never waits on one.
+ * The connecting side's dialler loop: opens a connection to the listening side through a {@link Dialler} (the JDK's own
+ * client unless told otherwise), starts a session on it, and when it closes connects again with backoff (1 s, doubling
+ * to at most 60 s, ±20 % jitter; back to 1 s once a session has opened). An opening that gets no answer is given up
+ * after {@link #OPEN_TIMEOUT} and tried again, and {@link #close()} never waits on one.
  */
 public final class Connector implements AutoCloseable {
   /** The first wait before connecting again. */
@@ -28,13 +26,13 @@ public final class Connector implements AutoCloseable {
   /** The longest an opening (TCP, TLS and the WebSocket upgrade) may take before it is given up and tried again. */
   public static final Duration OPEN_TIMEOUT = Duration.ofSeconds(10);
   /** The largest WebSocket message this side takes: a Noise message is at most 65,535 bytes. */
-  public static final int MAX_MESSAGE_BYTES = 65_535;
+  public static final int MAX_MESSAGE_BYTES = Dialler.MAX_MESSAGE_BYTES;
 
   private final URI address;
+  private final Dialler dialler;
   private final Function<Link, Session> sessions;
   private final ScheduledExecutorService scheduler;
   private final Random jitter;
-  private final HttpClient client;
   private final Duration firstBackoff;
   private final Duration maxBackoff;
   private final Duration openTimeout;
@@ -43,11 +41,15 @@ public final class Connector implements AutoCloseable {
   private boolean stopped;
   private ScheduledFuture<?> pending;
   private Session current;
-  private WebSocket socket;
-  private CompletableFuture<WebSocket> opening;
+  private Link link;
+  private CompletableFuture<Link> opening;
+  /** Numbers each attempt, so a late callback can tell whether the opening or link it holds is still the current one. */
+  private long attempts;
+  private long openingAttempt;
+  private long linkAttempt;
 
   /**
-   * Makes a dialler; call {@link #start()} to connect.
+   * Makes a connector on the JDK's own client; call {@link #start()} to connect.
    *
    * @param address the listening side's WebSocket address ({@code ws://} or {@code wss://})
    * @param sessions starts a connecting session on a new link ({@link Session#connecting})
@@ -56,11 +58,25 @@ public final class Connector implements AutoCloseable {
    */
   public Connector(URI address, Function<Link, Session> sessions, ScheduledExecutorService scheduler,
       Random jitter) {
-    this(address, sessions, scheduler, jitter, FIRST_BACKOFF, MAX_BACKOFF, OPEN_TIMEOUT);
+    this(address, sessions, scheduler, jitter, Dialler.jdk());
   }
 
   /**
-   * Makes a dialler with other backoff times (for tests).
+   * Makes a connector on a dialler of the host's own (its sockets, counted and closed by the host).
+   *
+   * @param address the listening side's WebSocket address
+   * @param sessions starts a connecting session on a new link
+   * @param scheduler runs the waits between attempts
+   * @param jitter spreads the waits
+   * @param dialler opens the connections (closed with the connector)
+   */
+  public Connector(URI address, Function<Link, Session> sessions, ScheduledExecutorService scheduler,
+      Random jitter, Dialler dialler) {
+    this(address, sessions, scheduler, jitter, dialler, FIRST_BACKOFF, MAX_BACKOFF, OPEN_TIMEOUT);
+  }
+
+  /**
+   * Makes a connector on the JDK's own client with other backoff times (for tests).
    *
    * @param address the listening side's WebSocket address
    * @param sessions starts a connecting session on a new link
@@ -71,37 +87,38 @@ public final class Connector implements AutoCloseable {
    */
   public Connector(URI address, Function<Link, Session> sessions, ScheduledExecutorService scheduler,
       Random jitter, Duration firstBackoff, Duration maxBackoff) {
-    this(address, sessions, scheduler, jitter, firstBackoff, maxBackoff, OPEN_TIMEOUT);
+    this(address, sessions, scheduler, jitter, Dialler.jdk(), firstBackoff, maxBackoff, OPEN_TIMEOUT);
   }
 
   /**
-   * Makes a dialler with other backoff and opening times (for tests).
+   * Makes a connector with other backoff and opening times (for tests).
    *
    * @param address the listening side's WebSocket address
    * @param sessions starts a connecting session on a new link
    * @param scheduler runs the waits between attempts
    * @param jitter spreads the waits
+   * @param dialler opens the connections (closed with the connector)
    * @param firstBackoff the first wait
    * @param maxBackoff the longest wait
    * @param openTimeout the longest an opening may take
    */
   public Connector(URI address, Function<Link, Session> sessions, ScheduledExecutorService scheduler,
-      Random jitter, Duration firstBackoff, Duration maxBackoff, Duration openTimeout) {
+      Random jitter, Dialler dialler, Duration firstBackoff, Duration maxBackoff, Duration openTimeout) {
     this.address = address;
     this.sessions = sessions;
     this.scheduler = scheduler;
     this.jitter = jitter;
+    this.dialler = dialler;
     this.firstBackoff = firstBackoff;
     this.maxBackoff = maxBackoff;
     this.backoff = firstBackoff;
     this.openTimeout = openTimeout;
-    this.client = HttpClient.newBuilder().connectTimeout(openTimeout).build();
   }
 
   /** Connects now, and again whenever the connection is lost, until {@link #close()}. */
   public void start() {
     synchronized (lock) {
-      if (stopped || pending != null || socket != null) {
+      if (stopped || pending != null || opening != null || link != null) {
         return;
       }
       pending = scheduler.schedule(this::attempt, 0, TimeUnit.MILLISECONDS);
@@ -117,23 +134,23 @@ public final class Connector implements AutoCloseable {
 
   /** Drops the current connection at once (as if the network failed); it is made again after the backoff. */
   public void cut() {
-    WebSocket ws;
+    Link open;
     synchronized (lock) {
-      ws = socket;
+      open = link;
     }
-    if (ws != null) {
-      ws.abort();
+    if (open != null) {
+      open.close("cut");
     }
   }
 
   /**
-   * Stops connecting and closes the current session, if any. Returns at once: an opening still under way is
-   * abandoned, and the client does not wait for it.
+   * Stops connecting and closes the current session, if any. Returns at once: an opening still under way is given
+   * up, and the dialler is closed.
    */
   @Override
   public void close() {
     Session session;
-    CompletableFuture<WebSocket> open;
+    CompletableFuture<Link> open;
     synchronized (lock) {
       stopped = true;
       if (pending != null) {
@@ -148,10 +165,10 @@ public final class Connector implements AutoCloseable {
     if (session != null) {
       session.close("the other side stopped");
     }
-    client.shutdownNow();
+    dialler.close();
   }
 
-  /** Tells the dialler a session opened: the next wait starts from the first again. */
+  /** Tells the connector a session opened: the next wait starts from the first again. */
   public void opened() {
     synchronized (lock) {
       backoff = firstBackoff;
@@ -165,28 +182,42 @@ public final class Connector implements AutoCloseable {
         return;
       }
     }
-    SocketListener listener = new SocketListener();
-    // the client's connect timeout covers TCP only; this one covers the whole opening, the WebSocket upgrade included
-    CompletableFuture<WebSocket> open = client.newWebSocketBuilder().connectTimeout(openTimeout)
-        .buildAsync(address, listener).orTimeout(openTimeout.toMillis(), TimeUnit.MILLISECONDS);
+    long number;
+    synchronized (lock) {
+      number = ++attempts;
+    }
+    Connection connection = new Connection(number);
+    CompletableFuture<Link> open;
+    try {
+      open = dialler.dial(address, openTimeout, connection);
+    } catch (RuntimeException e) {
+      retry();
+      return;
+    }
     synchronized (lock) {
       opening = open;
+      openingAttempt = number;
     }
-    var unused = open.whenComplete((ws, failure) -> {
+    // a dialler that never settles is given up a little after its own time
+    var guard = scheduler.schedule(() -> open.cancel(true), openTimeout.toMillis() + 1_000, TimeUnit.MILLISECONDS);
+    var unused = open.whenComplete((opened, failure) -> {
+      guard.cancel(false);
       synchronized (lock) {
-        if (opening == open) {
+        if (openingAttempt == number) {
           opening = null;
         }
       }
       if (failure != null) {
         retry();
+      } else {
+        connection.opened(opened);
       }
     });
   }
 
   private void retry() {
     synchronized (lock) {
-      socket = null;
+      link = null;
       current = null;
       if (stopped || pending != null) {
         return;
@@ -198,117 +229,99 @@ public final class Connector implements AutoCloseable {
     }
   }
 
-  private final class SocketListener implements WebSocket.Listener {
-    private final ByteArrayOutputStream partial = new ByteArrayOutputStream();
+  /** One connection: holds what arrives until its session has started, and ends it once. */
+  private final class Connection implements Dialler.Inbound {
+    private final long number;
     private Session session;
+    private boolean started;
     private boolean ended;
+    private String endReason;
+    private final List<ByteBuffer> early = new ArrayList<>();
 
-    @Override
-    public void onOpen(WebSocket webSocket) {
+    Connection(long number) {
+      this.number = number;
+    }
+
+    void opened(Link opened) {
       synchronized (lock) {
         if (stopped) {
-          webSocket.abort();
+          opened.close("the other side stopped");
           return;
         }
-        socket = webSocket;
+        link = opened;
+        linkAttempt = number;
       }
-      Session started = null;
+      Session newSession = null;
       try {
-        started = sessions.apply(new SocketLink(webSocket, this));
+        newSession = sessions.apply(opened);
       } catch (SessionClosed e) {
-        // closed during its first message: onClose or onError follows
+        // closed during its first message: the dialler reports the end
+      } catch (RuntimeException e) {
+        opened.close("this side failed to start a session: " + e.getMessage());
+      }
+      List<ByteBuffer> waiting;
+      boolean endedEarly;
+      String reason;
+      synchronized (this) {
+        session = newSession;
+        this.started = true;
+        waiting = List.copyOf(early);
+        early.clear();
+        endedEarly = ended;
+        reason = endReason;
       }
       synchronized (lock) {
-        session = started;
-        current = started;
-      }
-      webSocket.request(1);
-    }
-
-    @Override
-    public CompletionStage<?> onBinary(WebSocket webSocket, ByteBuffer data, boolean last) {
-      byte[] bytes = new byte[data.remaining()];
-      data.get(bytes);
-      if (partial.size() + bytes.length > MAX_MESSAGE_BYTES) {
-        partial.reset();
-        if (session != null) {
-          session.close("protocol broken: a message over " + MAX_MESSAGE_BYTES + " bytes");
-        } else {
-          webSocket.abort();
-          end("protocol broken: a message over " + MAX_MESSAGE_BYTES + " bytes");
-        }
-        return null;
-      }
-      partial.write(bytes, 0, bytes.length);
-      if (last) {
-        byte[] whole = partial.toByteArray();
-        partial.reset();
-        if (session != null) {
-          session.received(ByteBuffer.wrap(whole));
+        if (linkAttempt == number) {
+          current = newSession;
         }
       }
-      webSocket.request(1);
-      return null;
-    }
-
-    @Override
-    public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
-      if (session != null) {
-        session.close("protocol broken: a text message");
+      if (newSession != null) {
+        for (ByteBuffer message : waiting) {
+          newSession.received(message);
+        }
+        if (endedEarly) {
+          newSession.linkClosed(reason);
+        }
       }
-      return null;
+      if (endedEarly) {
+        retry();
+      }
     }
 
     @Override
-    public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
-      end(reason);
-      return null;
+    public void received(ByteBuffer message) {
+      Session target;
+      synchronized (this) {
+        if (!started) {
+          early.add(message);
+          return;
+        }
+        target = session;
+      }
+      if (target != null) {
+        target.received(message);
+      }
     }
 
     @Override
-    public void onError(WebSocket webSocket, Throwable error) {
-      end(error.getMessage());
-    }
-
-    /** Ends this connection: from the socket's own close or error, or when the session closed it. */
-    void end(String reason) {
+    public void ended(String reason) {
+      Session target;
       synchronized (this) {
         if (ended) {
           return;
         }
         ended = true;
+        endReason = reason;
+        if (!started) {
+          // it ended before it opened, or before its session started: opened() or the failed dial deals with it
+          return;
+        }
+        target = session;
       }
-      if (session != null) {
-        session.linkClosed(reason);
+      if (target != null) {
+        target.linkClosed(reason);
       }
       retry();
-    }
-  }
-
-  private static final class SocketLink implements Link {
-    private final WebSocket socket;
-    private final SocketListener listener;
-
-    SocketLink(WebSocket socket, SocketListener listener) {
-      this.socket = socket;
-      this.listener = listener;
-    }
-
-    @Override
-    public CompletableFuture<Void> send(ByteBuffer message) {
-      return socket.sendBinary(message, true).thenApply(ws -> null);
-    }
-
-    @Override
-    public void close(String reason) {
-      String shortReason = reason == null ? "" : reason.length() > 120 ? reason.substring(0, 120) : reason;
-      var unused = socket.sendClose(WebSocket.NORMAL_CLOSURE, shortReason)
-          .orTimeout(2, TimeUnit.SECONDS)
-          .whenComplete((ws, failure) -> {
-            socket.abort();
-            // an aborted socket tells its listener nothing more: end the connection here, so a new one is made
-            listener.end(reason);
-          });
     }
   }
 }

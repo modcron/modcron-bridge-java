@@ -66,6 +66,11 @@ _Avoid_: queue (alone), buffer
 so a fast side cannot swamp a slow one.
 _Avoid_: buffer, quota
 
+**Dialler** — What opens a connection from the connecting side to the listening side and reports what arrives on it.
+The library brings the JDK's own; a host that counts and closes its sockets itself (a Modcron server) passes its own. The
+**connector** around it keeps the backoff and starts a session on each connection.
+_Avoid_: client, transport
+
 **Hop** — One place a message passed, kept in its history: which side, which node or event, and when.
 
 **Message id** — Every message's unique id. A side remembers the ids it took for 24 hours and acknowledges a repeat

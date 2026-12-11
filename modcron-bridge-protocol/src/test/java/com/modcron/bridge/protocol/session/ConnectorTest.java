@@ -16,6 +16,7 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -49,7 +50,8 @@ class ConnectorTest {
         Connector connector = new Connector(URI.create("ws://127.0.0.1:" + silent.getLocalPort() + "/modcron-bridge"),
             link -> {
               throw new AssertionError("no session can start: the listener never answers");
-            }, scheduler, new Random(1), Duration.ofMillis(50), Duration.ofMillis(100), Duration.ofMillis(300));
+            }, scheduler, new Random(1), Dialler.jdk(), Duration.ofMillis(50), Duration.ofMillis(100),
+            Duration.ofMillis(300));
         connector.start();
         long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (accepted.get() < 3 && System.nanoTime() < end) {
@@ -96,7 +98,8 @@ class ConnectorTest {
         Connector connector = new Connector(URI.create("ws://127.0.0.1:" + server.getLocalPort() + "/modcron-bridge"),
             link -> {
               throw new SessionClosed("no session in this test");
-            }, scheduler, new Random(1), Duration.ofMillis(50), Duration.ofMillis(100), Duration.ofSeconds(2));
+            }, scheduler, new Random(1), Dialler.jdk(), Duration.ofMillis(50), Duration.ofMillis(100),
+            Duration.ofSeconds(2));
         connector.start();
         long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (accepted.get() < 2 && System.nanoTime() < end) {
@@ -139,5 +142,65 @@ class ConnectorTest {
     out.write(new byte[] {(byte) 0x82, 127, 0, 0, 0, 0, 0, (byte) (size >>> 16), (byte) (size >>> 8), (byte) size});
     out.write(new byte[size]);
     out.flush();
+  }
+
+  @Test
+  void aDiallerOfTheHostsOwnIsUsedForEveryOpeningAndClosedWithTheConnector() throws Exception {
+    List<CompletableFuture<Link>> dials = new CopyOnWriteArrayList<>();
+    List<Dialler.Inbound> inbounds = new CopyOnWriteArrayList<>();
+    List<Link> sessionsStarted = new CopyOnWriteArrayList<>();
+    java.util.concurrent.atomic.AtomicBoolean diallerClosed = new java.util.concurrent.atomic.AtomicBoolean();
+    Dialler host = new Dialler() {
+      @Override
+      public CompletableFuture<Link> dial(URI address, Duration openTimeout, Inbound inbound) {
+        CompletableFuture<Link> dial = new CompletableFuture<>();
+        dials.add(dial);
+        inbounds.add(inbound);
+        return dial;
+      }
+
+      @Override
+      public void close() {
+        diallerClosed.set(true);
+      }
+    };
+    Link fake = new Link() {
+      @Override
+      public CompletableFuture<Void> send(java.nio.ByteBuffer message) {
+        return CompletableFuture.completedFuture(null);
+      }
+
+      @Override
+      public void close(String reason) {}
+    };
+    ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+    try {
+      Connector connector = new Connector(URI.create("wss://example.invalid/modcron-bridge"), link -> {
+        sessionsStarted.add(link);
+        return null;
+      }, scheduler, new Random(1), host, Duration.ofMillis(20), Duration.ofMillis(40), Duration.ofSeconds(5));
+      connector.start();
+      awaitCount(dials, 1);
+      dials.getFirst().complete(fake);
+      awaitCount(sessionsStarted, 1);
+      assertThat(sessionsStarted.getFirst()).isSameAs(fake);
+      // the dialler says the connection ended: the connector dials again, through the same dialler
+      inbounds.getFirst().ended("gone");
+      awaitCount(dials, 2);
+      // closing gives up the opening under way and closes the dialler, at once
+      assertTimeoutPreemptively(Duration.ofSeconds(1), connector::close);
+      assertThat(dials.get(1)).isCancelled();
+      assertThat(diallerClosed).isTrue();
+    } finally {
+      scheduler.shutdownNow();
+    }
+  }
+
+  private static void awaitCount(List<?> list, int count) throws InterruptedException {
+    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (list.size() < count && System.nanoTime() < end) {
+      Thread.sleep(10);
+    }
+    assertThat(list).hasSizeGreaterThanOrEqualTo(count);
   }
 }
