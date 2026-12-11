@@ -34,7 +34,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -95,9 +94,6 @@ public final class Intake implements AutoCloseable {
   private final long maxMessageBytes;
   private final Map<String, Worker> byName = new HashMap<>();
   private final Map<Session, Inflow> inflows = new ConcurrentHashMap<>();
-  private final LinkedBlockingQueue<PendingAck> acks = new LinkedBlockingQueue<>();
-  private final Thread acker;
-  private volatile boolean closed;
 
   /** What arrives on one session: attachments being received, names held, calls withdrawn. */
   private static final class Inflow {
@@ -127,8 +123,6 @@ public final class Intake implements AutoCloseable {
   }
 
   private record Work(Session session, Frame.Msg msg, long arrivalNanos, List<Path> files) {}
-
-  private record PendingAck(SeenIds.Mark mark, Session session, Ack ack) {}
 
   private final class Worker implements Runnable {
     final ArrayDeque<Work> queue = new ArrayDeque<>();
@@ -190,7 +184,6 @@ public final class Intake implements AutoCloseable {
     } catch (IOException e) {
       throw new UncheckedIOException("cannot use " + incoming, e);
     }
-    this.acker = Thread.ofVirtual().name("modcron-bridge-acks").start(this::ackLoop);
   }
 
   /**
@@ -475,13 +468,17 @@ public final class Intake implements AutoCloseable {
     return List.copyOf(list);
   }
 
-  /** Sends an acknowledgement once its mark (if any) is on disk, without holding up the handler's worker. */
-  private void send(Session session, SeenIds.Mark mark, Ack ack) {
-    if (mark == null) {
-      sendNow(session, ack);
-    } else {
-      acks.add(new PendingAck(mark, session, ack));
+  /**
+   * Sends an acknowledgement once its mark (if any) is on disk. The handler's worker waits for that before it hands on
+   * the next message to its name, so a hard stop can catch at most the message in hand per name with its handler run
+   * and its mark not yet on disk (that one is sent again, with the same message id). Workers of several names share a
+   * force.
+   */
+  private static void send(Session session, SeenIds.Mark mark, Ack ack) {
+    if (mark != null) {
+      mark.force();
     }
+    sendNow(session, ack);
   }
 
   private static void sendNow(Session session, Ack ack) {
@@ -489,35 +486,6 @@ public final class Intake implements AutoCloseable {
       session.send(ack);
     } catch (SessionClosed e) {
       // the other side sends it again; it is answered from the ids seen
-    }
-  }
-
-  private void ackLoop() {
-    List<PendingAck> batch = new ArrayList<>();
-    while (true) {
-      try {
-        PendingAck first = acks.poll(50, TimeUnit.MILLISECONDS);
-        if (first == null) {
-          if (closed) {
-            return;
-          }
-          continue;
-        }
-        batch.add(first);
-        acks.drainTo(batch);
-        for (PendingAck pending : batch) {
-          pending.mark().force();
-        }
-        for (PendingAck pending : batch) {
-          sendNow(pending.session(), pending.ack());
-        }
-        batch.clear();
-      } catch (InterruptedException e) {
-        return;
-      } catch (RuntimeException e) {
-        LOG.log(Level.WARNING, "bridge: acknowledging failed", e);
-        batch.clear();
-      }
     }
   }
 
@@ -531,18 +499,10 @@ public final class Intake implements AutoCloseable {
     }
   }
 
-  /**
-   * Stops acknowledging, once what is waiting is on disk. The acknowledging thread is not interrupted: an interrupt
-   * during a write to disk would close the file under it.
-   */
+  /** Stops taking messages. */
   @Override
   public void close() {
-    closed = true;
-    try {
-      acker.join(5_000);
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-    }
+    inflows.clear();
   }
 
   private static final class Context implements BridgeContext {
