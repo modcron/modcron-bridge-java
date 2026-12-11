@@ -107,11 +107,22 @@ class ReliabilityTest {
 
   @Test
   void hundredThousandMessagesThroughCutsAndRestarts() throws Exception {
+    run(SEED);
+  }
+
+  /**
+   * One run: the traffic, the cuts and the restarts, then the checks.
+   *
+   * @param seed decides when the cuts and restarts come
+   * @return a line saying what happened
+   * @throws Exception if a check fails
+   */
+  String run(long seed) throws Exception {
     final int events = 40_000;
     final int sends = 10_000;
     final int modcronCalls = 5_000;
     final int appCalls = 5_000;
-    Random random = new Random(SEED);
+    Random random = new Random(seed);
 
     app = startApp();
     String code = app.newPairingCode(URI.create("ws://localhost/modcron-bridge")).text();
@@ -217,9 +228,10 @@ class ReliabilityTest {
         && sendsHandled() == sends && app.status().counts().waiting() == 0 && modcron.waiting() == 0)) {
       Thread.sleep(50);
     }
-    System.out.printf("reliability: %d cuts; app calls %d answered, %d failed (%d tries offline); modcron calls %d "
-        + "answered, %d failed%n", cuts, appCallsAnswered.get(), appCallsFailed.get(), appCallsOffline.get(),
-        modcronCallsAnswered.get(), modcronCallsFailed.get());
+    String report = String.format("seed %d: %d cuts; app calls %d answered, %d failed (%d tries offline); modcron "
+        + "calls %d answered, %d failed", seed, cuts, appCallsAnswered.get(), appCallsFailed.get(),
+        appCallsOffline.get(), modcronCallsAnswered.get(), modcronCallsFailed.get());
+    System.out.println("reliability: " + report);
     failures.forEach((words, n) -> System.out.println("  " + n + " x " + words));
 
     assertExactlyOnceInOrder(flows.handedOn.get("signup"), events);
@@ -235,6 +247,12 @@ class ReliabilityTest {
     assertThat(modcronCallsAnswered.get()).isGreaterThan(modcronCalls / 2);
     modcron.close();
     app.close();
+    return report;
+  }
+
+  /** Points the next run at a fresh folder. */
+  void useFolder(Path folder) {
+    this.dir = folder;
   }
 
   private int sendsHandled() {
