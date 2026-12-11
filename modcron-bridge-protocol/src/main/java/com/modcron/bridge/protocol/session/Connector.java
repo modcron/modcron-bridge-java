@@ -17,13 +17,16 @@ import java.util.function.Function;
 /**
  * The connecting side's dialler: opens a WebSocket to the listening side with the JDK's own client, starts a session on
  * it, and when it closes connects again with backoff (1 s, doubling to at most 60 s, ±20 % jitter; back to 1 s once a
- * session has opened).
+ * session has opened). An opening that gets no answer is given up after {@link #OPEN_TIMEOUT} and tried again, and
+ * {@link #close()} never waits on one.
  */
 public final class Connector implements AutoCloseable {
   /** The first wait before connecting again. */
   public static final Duration FIRST_BACKOFF = Duration.ofSeconds(1);
   /** The longest wait before connecting again. */
   public static final Duration MAX_BACKOFF = Duration.ofSeconds(60);
+  /** The longest an opening (TCP, TLS and the WebSocket upgrade) may take before it is given up and tried again. */
+  public static final Duration OPEN_TIMEOUT = Duration.ofSeconds(10);
 
   private final URI address;
   private final Function<Link, Session> sessions;
@@ -32,12 +35,14 @@ public final class Connector implements AutoCloseable {
   private final HttpClient client;
   private final Duration firstBackoff;
   private final Duration maxBackoff;
+  private final Duration openTimeout;
   private final Object lock = new Object();
   private Duration backoff;
   private boolean stopped;
   private ScheduledFuture<?> pending;
   private Session current;
   private WebSocket socket;
+  private CompletableFuture<WebSocket> opening;
 
   /**
    * Makes a dialler; call {@link #start()} to connect.
@@ -49,7 +54,7 @@ public final class Connector implements AutoCloseable {
    */
   public Connector(URI address, Function<Link, Session> sessions, ScheduledExecutorService scheduler,
       Random jitter) {
-    this(address, sessions, scheduler, jitter, FIRST_BACKOFF, MAX_BACKOFF);
+    this(address, sessions, scheduler, jitter, FIRST_BACKOFF, MAX_BACKOFF, OPEN_TIMEOUT);
   }
 
   /**
@@ -64,6 +69,22 @@ public final class Connector implements AutoCloseable {
    */
   public Connector(URI address, Function<Link, Session> sessions, ScheduledExecutorService scheduler,
       Random jitter, Duration firstBackoff, Duration maxBackoff) {
+    this(address, sessions, scheduler, jitter, firstBackoff, maxBackoff, OPEN_TIMEOUT);
+  }
+
+  /**
+   * Makes a dialler with other backoff and opening times (for tests).
+   *
+   * @param address the listening side's WebSocket address
+   * @param sessions starts a connecting session on a new link
+   * @param scheduler runs the waits between attempts
+   * @param jitter spreads the waits
+   * @param firstBackoff the first wait
+   * @param maxBackoff the longest wait
+   * @param openTimeout the longest an opening may take
+   */
+  public Connector(URI address, Function<Link, Session> sessions, ScheduledExecutorService scheduler,
+      Random jitter, Duration firstBackoff, Duration maxBackoff, Duration openTimeout) {
     this.address = address;
     this.sessions = sessions;
     this.scheduler = scheduler;
@@ -71,7 +92,8 @@ public final class Connector implements AutoCloseable {
     this.firstBackoff = firstBackoff;
     this.maxBackoff = maxBackoff;
     this.backoff = firstBackoff;
-    this.client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+    this.openTimeout = openTimeout;
+    this.client = HttpClient.newBuilder().connectTimeout(openTimeout).build();
   }
 
   /** Connects now, and again whenever the connection is lost, until {@link #close()}. */
@@ -102,21 +124,29 @@ public final class Connector implements AutoCloseable {
     }
   }
 
-  /** Stops connecting and closes the current session, if any. */
+  /**
+   * Stops connecting and closes the current session, if any. Returns at once: an opening still under way is
+   * abandoned, and the client does not wait for it.
+   */
   @Override
   public void close() {
     Session session;
+    CompletableFuture<WebSocket> open;
     synchronized (lock) {
       stopped = true;
       if (pending != null) {
         pending.cancel(false);
       }
       session = current;
+      open = opening;
+    }
+    if (open != null) {
+      open.cancel(true);
     }
     if (session != null) {
       session.close("the other side stopped");
     }
-    client.close();
+    client.shutdownNow();
   }
 
   /** Tells the dialler a session opened: the next wait starts from the first again. */
@@ -134,7 +164,18 @@ public final class Connector implements AutoCloseable {
       }
     }
     SocketListener listener = new SocketListener();
-    var unused = client.newWebSocketBuilder().buildAsync(address, listener).whenComplete((ws, failure) -> {
+    // the client's connect timeout covers TCP only; this one covers the whole opening, the WebSocket upgrade included
+    CompletableFuture<WebSocket> open = client.newWebSocketBuilder().connectTimeout(openTimeout)
+        .buildAsync(address, listener).orTimeout(openTimeout.toMillis(), TimeUnit.MILLISECONDS);
+    synchronized (lock) {
+      opening = open;
+    }
+    var unused = open.whenComplete((ws, failure) -> {
+      synchronized (lock) {
+        if (opening == open) {
+          opening = null;
+        }
+      }
       if (failure != null) {
         retry();
       }
