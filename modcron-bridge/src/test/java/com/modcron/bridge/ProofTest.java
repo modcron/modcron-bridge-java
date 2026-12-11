@@ -341,6 +341,18 @@ class ProofTest {
     assertThat(modcron.closeReasons()).noneMatch(r -> r.contains("out of order"));
   }
 
+  @Test
+  void aPriorityOffTheScaleRefusesThatMessageAloneInWords() throws Exception {
+    pairAndStart(settings());
+    UUID bad = modcron.send("app-count", new Check(1), 10);
+    UUID good = modcron.send("app-count", new Check(2), 0);
+    awaitTrue(() -> appHandlers.counted.contains(2));
+    assertThat(appHandlers.counted).doesNotContain(1);
+    awaitTrue(() -> modcron.closeReasons().stream().anyMatch(r -> r.contains(bad.toString())));
+    assertThat(modcron.closeReasons()).anyMatch(r -> r.contains("priority 10 is outside 0–9"))
+        .noneMatch(r -> r.contains("protocol broken")).noneMatch(r -> r.contains(good.toString()));
+  }
+
   private static String sha256(Path file) throws Exception {
     return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
   }
