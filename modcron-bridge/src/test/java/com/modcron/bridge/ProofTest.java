@@ -282,10 +282,44 @@ class ProofTest {
         modcron.send("app-count", new Check(i));
       }
     });
+    // calls both ways at once: every answer that arrives is acknowledged by the side that reads it, which is what
+    // backs both readers up when acknowledgements are written on the reading thread
+    int callers = 4;
+    int callsEach = 250;
+    java.util.concurrent.atomic.AtomicInteger appAnswered = new java.util.concurrent.atomic.AtomicInteger();
+    java.util.concurrent.atomic.AtomicInteger modcronAnswered = new java.util.concurrent.atomic.AtomicInteger();
+    List<Thread> calling = new java.util.ArrayList<>();
+    for (int c = 0; c < callers; c++) {
+      calling.add(Thread.ofPlatform().daemon().name("app-calls-" + c).start(() -> {
+        for (int i = 1; i <= callsEach; i++) {
+          try {
+            app.call("slow-check", new Check(i), Duration.ofSeconds(30), Check.class);
+            appAnswered.incrementAndGet();
+          } catch (BridgeException e) {
+            // counted as not answered
+          }
+        }
+      }));
+      calling.add(Thread.ofPlatform().daemon().name("modcron-calls-" + c).start(() -> {
+        for (int i = 1; i <= callsEach; i++) {
+          try {
+            modcron.call("app-check", new Check(i), Duration.ofSeconds(30)).get(40, TimeUnit.SECONDS);
+            modcronAnswered.incrementAndGet();
+          } catch (Exception e) {
+            // counted as not answered
+          }
+        }
+      }));
+    }
     for (int i = 0; i < each; i++) {
       app.send(new Signup(i, "x"));
     }
     fromModcron.join();
+    for (Thread thread : calling) {
+      thread.join(TimeUnit.SECONDS.toMillis(90));
+    }
+    assertThat(appAnswered.get()).as("app's calls answered").isEqualTo(callers * callsEach);
+    assertThat(modcronAnswered.get()).as("Modcron's calls answered").isEqualTo(callers * callsEach);
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
     while (System.nanoTime() < end && (flows.signups.size() < each || appHandlers.counted.size() < each)) {
       Thread.sleep(20);
