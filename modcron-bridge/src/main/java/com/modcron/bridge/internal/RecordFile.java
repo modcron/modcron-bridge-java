@@ -1,6 +1,7 @@
 package com.modcron.bridge.internal;
 
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -14,19 +15,23 @@ import java.util.zip.CRC32C;
 /**
  * An append-only file of records: {@code [u32 length][u32 CRC32C][u8 type][body]}, where length and checksum cover type
  * and body. Writes are not forced to disk until {@link #force(long)}; several writers share one force (group commit).
+ *
+ * <p>Writes and reads go through a {@link RandomAccessFile}, not a {@link FileChannel}: a thread interrupted during a
+ * channel's I/O closes the channel for every thread, and the app's threads (a web server's, at its shutdown) may be
+ * interrupted at any time.
  */
 final class RecordFile implements AutoCloseable {
   static final int HEADER_BYTES = 8;
 
   private final Path path;
-  private final FileChannel channel;
+  private final RandomAccessFile file;
   private final Object syncLock = new Object();
   private long end;
   private volatile long forced;
 
-  private RecordFile(Path path, FileChannel channel, long end) {
+  private RecordFile(Path path, RandomAccessFile file, long end) {
     this.path = path;
-    this.channel = channel;
+    this.file = file;
     this.end = end;
     this.forced = end;
   }
@@ -63,16 +68,15 @@ final class RecordFile implements AutoCloseable {
   static RecordFile open(Path path, long validLength) {
     try {
       boolean created = !Files.exists(path);
-      FileChannel channel = FileChannel.open(path, StandardOpenOption.CREATE, StandardOpenOption.READ,
-          StandardOpenOption.WRITE);
-      if (channel.size() > validLength) {
-        channel.truncate(validLength);
-        channel.force(true);
+      RandomAccessFile file = new RandomAccessFile(path.toFile(), "rw");
+      if (file.length() > validLength) {
+        file.setLength(validLength);
+        file.getFD().sync();
       }
       if (created) {
         forceDirectory(path.getParent());
       }
-      return new RecordFile(path, channel, validLength);
+      return new RecordFile(path, file, validLength);
     } catch (IOException e) {
       throw new UncheckedIOException("cannot open " + path.getFileName(), e);
     }
@@ -120,11 +124,11 @@ final class RecordFile implements AutoCloseable {
     CRC32C crc = new CRC32C();
     crc.update(type);
     crc.update(body);
-    out.putInt(1 + body.length).putInt((int) crc.getValue()).put(type).put(body).flip();
+    out.putInt(1 + body.length).putInt((int) crc.getValue()).put(type).put(body);
     try {
-      while (out.hasRemaining()) {
-        end += channel.write(out, end);
-      }
+      file.seek(end);
+      file.write(out.array());
+      end += out.capacity();
     } catch (IOException e) {
       throw new UncheckedIOException("cannot write " + path.getFileName(), e);
     }
@@ -132,14 +136,15 @@ final class RecordFile implements AutoCloseable {
   }
 
   /** Reads a slice back. */
-  byte[] read(long position, int length) {
-    ByteBuffer data = ByteBuffer.allocate(length);
+  synchronized byte[] read(long position, int length) {
+    byte[] data = new byte[length];
     try {
-      readFully(channel, data, position);
+      file.seek(position);
+      file.readFully(data);
     } catch (IOException e) {
       throw new UncheckedIOException("cannot read " + path.getFileName(), e);
     }
-    return data.array();
+    return data;
   }
 
   /** Makes sure everything up to {@code upTo} is on disk; one force serves every writer waiting. */
@@ -156,7 +161,7 @@ final class RecordFile implements AutoCloseable {
         target = end;
       }
       try {
-        channel.force(false);
+        file.getFD().sync();
       } catch (IOException e) {
         throw new UncheckedIOException("cannot write " + path.getFileName() + " to disk", e);
       }
@@ -175,7 +180,7 @@ final class RecordFile implements AutoCloseable {
   @Override
   public void close() {
     try {
-      channel.close();
+      file.close();
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }

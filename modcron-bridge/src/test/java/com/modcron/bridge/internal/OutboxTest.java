@@ -110,6 +110,28 @@ class OutboxTest {
   }
 
   @Test
+  void anInterruptedSenderDoesNotCloseTheOutboxForOthers() throws Exception {
+    try (Outbox outbox = Outbox.open(dir, 1000, 1 << 20, 1 << 20)) {
+      Frame.Msg first = event("a", 1);
+      Thread sender = new Thread(() -> {
+        Thread.currentThread().interrupt();
+        try {
+          outbox.append(first, List.of(), NOW);
+          outbox.markDone(first.id(), "taken");
+        } catch (Outbox.Full e) {
+          throw new IllegalStateException(e);
+        }
+      });
+      sender.start();
+      sender.join();
+      Frame.Msg second = event("a", 2);
+      outbox.append(second, List.of(), NOW);
+      assertThat(outbox.read(second.id())).isEqualTo(second);
+      assertThat(outbox.waiting()).extracting(Outbox.Entry::id).containsExactly(second.id());
+    }
+  }
+
+  @Test
   void attachmentsAreCopiedInWithTheirChecksumAndDeletedWhenDone() throws IOException, Outbox.Full {
     Path source = dir.resolve("source.bin");
     byte[] data = new byte[100_000];
