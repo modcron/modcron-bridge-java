@@ -230,6 +230,11 @@ public final class Delivery implements AutoCloseable {
    * @param newSession the session
    */
   public synchronized void attach(Session newSession) {
+    if (session != null && session != newSession) {
+      // a newer connection replaces one that died half-open: what was in flight on the old one goes back to the
+      // front of its lane, before anything newer, and acknowledgements still arriving on it are ignored
+      requeueInFlight();
+    }
     session = newSession;
     offers = null;
     window = newSession.windowBytes();
@@ -249,6 +254,12 @@ public final class Delivery implements AutoCloseable {
     }
     session = null;
     offers = null;
+    requeueInFlight();
+    notifyAll();
+  }
+
+  /** What was in flight waits again, in order (a withdrawing call ends, as nothing more can be heard of it). */
+  private void requeueInFlight() {
     inFlightBytes = 0;
     for (Lane lane : lanes.values()) {
       for (Item item : new ArrayList<>(lane.inFlight.values())) {
@@ -262,7 +273,6 @@ public final class Delivery implements AutoCloseable {
         }
       }
     }
-    notifyAll();
   }
 
   /**
