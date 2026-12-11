@@ -171,7 +171,7 @@ public final class Connector implements AutoCloseable {
       }
       Session started = null;
       try {
-        started = sessions.apply(new SocketLink(webSocket));
+        started = sessions.apply(new SocketLink(webSocket, this));
       } catch (SessionClosed e) {
         // closed during its first message: onClose or onError follows
       }
@@ -217,7 +217,8 @@ public final class Connector implements AutoCloseable {
       end(error.getMessage());
     }
 
-    private void end(String reason) {
+    /** Ends this connection: from the socket's own close or error, or when the session closed it. */
+    void end(String reason) {
       synchronized (this) {
         if (ended) {
           return;
@@ -233,9 +234,11 @@ public final class Connector implements AutoCloseable {
 
   private static final class SocketLink implements Link {
     private final WebSocket socket;
+    private final SocketListener listener;
 
-    SocketLink(WebSocket socket) {
+    SocketLink(WebSocket socket, SocketListener listener) {
       this.socket = socket;
+      this.listener = listener;
     }
 
     @Override
@@ -248,7 +251,11 @@ public final class Connector implements AutoCloseable {
       String shortReason = reason == null ? "" : reason.length() > 120 ? reason.substring(0, 120) : reason;
       var unused = socket.sendClose(WebSocket.NORMAL_CLOSURE, shortReason)
           .orTimeout(2, TimeUnit.SECONDS)
-          .whenComplete((ws, failure) -> socket.abort());
+          .whenComplete((ws, failure) -> {
+            socket.abort();
+            // an aborted socket tells its listener nothing more: end the connection here, so a new one is made
+            listener.end(reason);
+          });
     }
   }
 }
