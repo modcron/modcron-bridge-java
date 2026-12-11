@@ -1,0 +1,328 @@
+package com.modcron.bridge;
+
+import static com.modcron.bridge.BridgeTest.awaitTrue;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.modcron.bridge.protocol.Frame;
+import com.modcron.bridge.standin.MemoryWire;
+import com.modcron.bridge.standin.StandInModcron;
+import java.io.InputStream;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Random;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.JsonNode;
+
+/** The library's proofs besides the 100,000-message run: each behaviour the design promises, shown once. */
+class ProofTest {
+  @BridgeEvent(name = "signup", description = "A visitor signed up")
+  record Signup(int seq, String email) {}
+
+  @BridgeEvent(name = "document", description = "A document was uploaded")
+  record Document(String title) {}
+
+  record Check(int seq) {}
+
+  /** A clock the test moves forward. */
+  static final class TestClock extends Clock {
+    private volatile Instant now = Instant.parse("2026-12-10T12:00:00Z");
+
+    void advance(Duration duration) {
+      now = now.plus(duration);
+    }
+
+    @Override
+    public Instant instant() {
+      return now;
+    }
+
+    @Override
+    public ZoneOffset getZone() {
+      return ZoneOffset.UTC;
+    }
+
+    @Override
+    public Clock withZone(java.time.ZoneId zone) {
+      return this;
+    }
+  }
+
+  /** Stand-in flows: a slow call taker, a document taker, a signup taker that can be held. */
+  public static final class Flows {
+    final List<Integer> checksHandedOn = new CopyOnWriteArrayList<>();
+    final List<JsonNode> signups = new CopyOnWriteArrayList<>();
+    final List<String> documents = new CopyOnWriteArrayList<>();
+    volatile CountDownLatch holdSignups = new CountDownLatch(0);
+    volatile long signupMillis;
+
+    @BridgeHandler(name = "slow-check", description = "Checks slowly")
+    public Check slowCheck(Check check) throws InterruptedException {
+      checksHandedOn.add(check.seq());
+      Thread.sleep(check.seq() == 0 ? 2_000 : 0);
+      return check;
+    }
+
+    @BridgeHandler(name = "signup", description = "Takes signups")
+    public void signup(JsonNode payload) throws InterruptedException {
+      holdSignups.await();
+      if (signupMillis > 0) {
+        Thread.sleep(signupMillis);
+      }
+      signups.add(payload);
+    }
+
+    @BridgeHandler(name = "document", description = "Takes documents")
+    public void document(JsonNode payload, BridgeContext context) throws Exception {
+      ReceivedAttachment attachment = context.attachments().getFirst();
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      try (InputStream in = new DigestInputStream(Files.newInputStream(attachment.file()), digest)) {
+        in.transferTo(java.io.OutputStream.nullOutputStream());
+      }
+      documents.add(attachment.name() + " " + attachment.size() + " " + HexFormat.of().formatHex(digest.digest()));
+    }
+  }
+
+  /** The app's slow handler. */
+  public static final class AppHandlers {
+    final List<Integer> handedOn = new CopyOnWriteArrayList<>();
+
+    @BridgeHandler(name = "app-check", description = "Checks slowly")
+    public Check appCheck(Check check) throws InterruptedException {
+      handedOn.add(check.seq());
+      Thread.sleep(check.seq() == 0 ? 2_000 : 0);
+      return check;
+    }
+  }
+
+  @TempDir Path dir;
+  private Bridge app;
+  private StandInModcron modcron;
+  private final Flows flows = new Flows();
+  private final AppHandlers appHandlers = new AppHandlers();
+  private final TestClock clock = new TestClock();
+
+  @AfterEach
+  void stop() {
+    flows.holdSignups.countDown();
+    if (modcron != null) {
+      modcron.close();
+    }
+    if (app != null) {
+      app.close();
+    }
+  }
+
+  private Bridge.Builder appBuilder() {
+    return Bridge.builder().name("test-app").dataDir(dir.resolve("app")).events(Signup.class, Document.class)
+        .handlers(appHandlers).clock(clock);
+  }
+
+  private StandInModcron standIn(StandInModcron.Settings settings) {
+    return new StandInModcron(settings, new MemoryWire(() -> app, 20), flows);
+  }
+
+  private StandInModcron.Settings settings() {
+    return StandInModcron.Settings.of("modcron-1", dir.resolve("modcron")).clock(clock);
+  }
+
+  private void pairAndStart(StandInModcron.Settings settings) throws Exception {
+    app = appBuilder().build();
+    String code = app.newPairingCode(URI.create("ws://localhost/modcron-bridge")).text();
+    modcron = standIn(settings);
+    modcron.paste(code);
+    modcron.start();
+    modcron.awaitUp(Duration.ofSeconds(5));
+    awaitTrue(() -> app.status().isUp() && !app.status().otherSideTakes().isEmpty());
+  }
+
+  @Test
+  void aCallWhoseTimeRunsOutBeforeItsAcknowledgementIsWithdrawnAndNeverHandedOn() throws Exception {
+    pairAndStart(settings());
+    Thread first = Thread.ofVirtual().start(() -> app.call("slow-check", new Check(0), Duration.ofSeconds(5),
+        Check.class));
+    awaitTrue(() -> flows.checksHandedOn.contains(0));
+    BridgeTimedOut timedOut = (BridgeTimedOut) catchThrowable(() -> app.call("slow-check", new Check(1),
+        Duration.ofMillis(300), Check.class));
+    assertThat(timedOut.taken()).isFalse();
+    assertThat(timedOut.getMessage()).isEqualTo("no answer within 300 ms: withdrawn, never handed on");
+    first.join();
+    Thread.sleep(300);
+    assertThat(flows.checksHandedOn).containsExactly(0);
+
+    // and the other way: the stand-in calls the app
+    var slow = modcron.call("app-check", new Check(0), Duration.ofSeconds(5));
+    awaitTrue(() -> appHandlers.handedOn.contains(0));
+    var late = modcron.call("app-check", new Check(1), Duration.ofMillis(300));
+    assertThatThrownBy(() -> late.get(5, TimeUnit.SECONDS)).isInstanceOf(ExecutionException.class)
+        .hasMessageContaining("withdrawn, never handed on");
+    assertThat(slow.get(5, TimeUnit.SECONDS).payload().get("seq").asInt()).isZero();
+    Thread.sleep(300);
+    assertThat(appHandlers.handedOn).containsExactly(0);
+
+    // a call made while the other side is away fails at once, in words
+    modcron.close();
+    modcron = null;
+    awaitTrue(() -> !app.status().isUp());
+    assertThatThrownBy(() -> app.call("slow-check", new Check(2), Duration.ofSeconds(1), Check.class))
+        .isInstanceOf(BridgeOffline.class).hasMessageStartingWith("modcron-1 is offline");
+  }
+
+  @Test
+  void a16MibAttachmentCrossesWhole() throws Exception {
+    pairAndStart(settings());
+    Path file = dir.resolve("big.bin");
+    byte[] data = new byte[16 << 20];
+    new Random(16).nextBytes(data);
+    Files.write(file, data);
+    String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+    app.send(new Document("big"), new Attachment("big.bin", "application/octet-stream", file));
+    awaitTrue(() -> flows.documents.size() == 1);
+    assertThat(flows.documents).containsExactly("big.bin " + (16 << 20) + " " + sha);
+    awaitTrue(() -> app.status().counts().waiting() == 0);
+  }
+
+  @Test
+  void aSlowReceiverHoldsTheSenderBackWithinTheWindow() throws Exception {
+    long window = 64 * 1024;
+    pairAndStart(settings().window(window));
+    flows.signupMillis = 2;
+    String padding = "x".repeat(900);
+    for (int i = 0; i < 1000; i++) {
+      app.send(new Signup(i, padding));
+    }
+    awaitTrue(() -> flows.signups.size() == 1000);
+    assertThat(app.highestInFlightBytes()).isGreaterThan(window / 2).isLessThanOrEqualTo(window);
+    for (int i = 0; i < 1000; i++) {
+      assertThat(flows.signups.get(i).get("seq").asInt()).isEqualTo(i);
+    }
+  }
+
+  @Test
+  void theOutboxKeepsEventsThroughADayOfflineAndRefusesWhenFullInWords() throws Exception {
+    pairAndStart(settings());
+    modcron.close();
+    awaitTrue(() -> !app.status().isUp());
+    app.close();
+    app = appBuilder().outboxLimits(5_000, 100L << 20).build();
+    Instant wentAway = clock.instant();
+    for (int i = 0; i < 5_000; i++) {
+      app.send(new Signup(i, "a@example.com"));
+      if (i % 100 == 0) {
+        clock.advance(Duration.ofMinutes(30));
+      }
+    }
+    assertThat(Duration.between(wentAway, clock.instant())).isGreaterThan(Duration.ofDays(1));
+    BridgeOutboxFull full = (BridgeOutboxFull) catchThrowable(() -> app.send(new Signup(5_000, "b@example.com")));
+    assertThat(full.getMessage()).isEqualTo("outbox full: 5000 messages waiting; modcron-1 away since " + wentAway);
+    app.close();
+    app = appBuilder().outboxLimits(5_000, 100L << 20).build();
+    assertThat(app.status().counts().waiting()).isEqualTo(5_000);
+
+    modcron = standIn(settings());
+    modcron.start();
+    awaitTrue(() -> flows.signups.size() == 5_000);
+    for (int i = 0; i < 5_000; i++) {
+      assertThat(flows.signups.get(i).get("seq").asInt()).isEqualTo(i);
+    }
+    awaitTrue(() -> app.status().counts().waiting() == 0);
+    assertThat(app.status().counts().failed()).isZero();
+  }
+
+  @Test
+  void aMessageUnacknowledged24HoursAfterItWasFirstSentIsGivenUpInWords() throws Exception {
+    pairAndStart(settings());
+    List<String> givenUp = new CopyOnWriteArrayList<>();
+    app.addListener(new BridgeListener() {
+      @Override
+      public void givenUp(UUID messageId, String name, String words) {
+        givenUp.add(name + ": " + words);
+      }
+    });
+    flows.holdSignups = new CountDownLatch(1);
+    app.send(new Signup(0, "a@example.com"));
+    Thread.sleep(200);
+    clock.advance(Duration.ofHours(25));
+    modcron.cut();
+    awaitTrue(() -> givenUp.size() == 1);
+    assertThat(givenUp).containsExactly(
+        "signup: not acknowledged 24 hours after it was first sent: given up; it may have been delivered");
+    assertThat(app.status().counts().failed()).isEqualTo(1);
+    assertThat(app.status().counts().waiting()).isZero();
+  }
+
+  @Test
+  void aVersionMismatchIsRefusedInWordsBothWays() throws Exception {
+    for (int version : new int[] {2, 0}) {
+      app = appBuilder().build();
+      String code = app.newPairingCode(URI.create("ws://localhost/modcron-bridge")).text();
+      modcron = standIn(settings().protocol(version));
+      modcron.paste(code);
+      modcron.start();
+      String expected = version == 2
+          ? "modcron-1 speaks bridge protocol 2; test-app speaks 1: update test-app"
+          : "modcron-1 speaks bridge protocol 0; test-app speaks 1: update modcron-1";
+      awaitTrue(() -> modcron.closeReasons().contains(expected));
+      awaitTrue(() -> expected.equals(app.status().reason()));
+      assertThat(app.status().isUp()).isFalse();
+      modcron.close();
+      app.close();
+    }
+    modcron = null;
+    app = null;
+  }
+
+  @Test
+  void anUnpairedKeyIsRefusedInWordsAndACodeMadeInModcronPairsToo() throws Exception {
+    pairAndStart(settings());
+    app.unpair();
+    awaitTrue(() -> modcron.closeReasons().contains("not paired with this side: pair again"));
+    assertThat(app.status().state()).isEqualTo(BridgeStatus.State.UNPAIRED);
+
+    app.pairWith(modcron.makeCode().text());
+    assertThat(app.status().state()).isEqualTo(BridgeStatus.State.PAIRING);
+    modcron.awaitUp(Duration.ofSeconds(5));
+    awaitTrue(() -> app.status().isUp());
+    app.send(new Signup(1, "a@example.com"));
+    awaitTrue(() -> flows.signups.size() == 1);
+    assertThatThrownBy(() -> app.pairWith("mcb1:nonsense")).isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("this pairing code is damaged: copy it again");
+  }
+
+  @Test
+  void anOfferedExampleIsBuiltFromTheRecord() throws Exception {
+    pairAndStart(settings());
+    Frame.Offers offers = com.modcron.bridge.internal.Declarations.class.getDeclaredConstructor().newInstance()
+        .offers();
+    assertThat(offers.takes()).isEmpty();
+    var declarations = new com.modcron.bridge.internal.Declarations();
+    declarations.addEvent(Signup.class);
+    assertThat(declarations.offers().sends().getFirst().example().toString())
+        .isEqualTo("{\"seq\":0,\"email\":\"text\"}");
+  }
+
+  private static Throwable catchThrowable(Runnable action) {
+    try {
+      action.run();
+    } catch (RuntimeException e) {
+      return e;
+    }
+    throw new AssertionError("nothing was thrown");
+  }
+}
