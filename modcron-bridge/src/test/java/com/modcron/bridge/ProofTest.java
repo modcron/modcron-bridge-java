@@ -268,6 +268,15 @@ class ProofTest {
     modcron.awaitUp(Duration.ofSeconds(5));
     awaitTrue(() -> app.status().isUp() && !app.status().otherSideTakes().isEmpty());
     int each = 3_000;
+    // attachments both ways at once too: a document from the app, a call with a file from Modcron
+    Path file = dir.resolve("two.bin");
+    byte[] data = new byte[2 << 20];
+    new Random(2).nextBytes(data);
+    Files.write(file, data);
+    String sha = sha256(file);
+    app.send(new Document("both-ways"), new Attachment("two.bin", "application/octet-stream", file));
+    var echoed = modcron.callWithFiles("app-echo-file", new Check(1), Duration.ofSeconds(60),
+        List.of(new Frame.AttachmentInfo("two.bin", "application/octet-stream", data.length, sha)), List.of(file));
     Thread fromModcron = Thread.ofPlatform().name("modcron-sends").start(() -> {
       for (int i = 0; i < each; i++) {
         modcron.send("app-count", new Check(i));
@@ -283,6 +292,8 @@ class ProofTest {
     }
     assertThat(flows.signups).hasSize(each);
     assertThat(appHandlers.counted).hasSize(each);
+    assertThat(sha256(echoed.get(30, TimeUnit.SECONDS).files().getFirst())).isEqualTo(sha);
+    awaitTrue(() -> flows.documents.size() == 1);
     // both readers kept reading: the link never had to be dropped for silence
     assertThat(modcron.closeReasons()).as("connections closed").isEmpty();
   }
