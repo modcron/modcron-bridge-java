@@ -231,7 +231,8 @@ public final class MemoryWire implements Wire {
           return enqueue(copy);
         }
         // full, as a socket's buffers are: the send completes when the reader makes room, and the sending session's
-        // own timeout decides how long that may take
+        // own timeout decides how long that may take. Two waiting sends could pass each other here; they never meet,
+        // because a session holds its send lock until a send completes, so each end has one send in flight
         CompletableFuture<Void> done = new CompletableFuture<>();
         Thread.ofVirtual().start(() -> {
           try {
