@@ -271,6 +271,26 @@ class ProofTest {
         .isEqualTo(Frame.Result.EXPIRED);
   }
 
+  @Test
+  void aBadSha256OnTheFirstOfTwoAttachmentsRefusesThatMessageOnly() throws Exception {
+    pairAndStart(settings());
+    Path file = dir.resolve("one.bin");
+    byte[] data = new byte[200_000];
+    new Random(5).nextBytes(data);
+    Files.write(file, data);
+    String sha = sha256(file);
+    var stale = new Frame.AttachmentInfo("one.bin", "application/octet-stream", data.length, "00".repeat(32));
+    var good = new Frame.AttachmentInfo("two.bin", "application/octet-stream", data.length, sha);
+    var refused = modcron.callWithFiles("app-echo-file", new Check(1), Duration.ofSeconds(10), List.of(stale, good),
+        List.of(file, file));
+    assertThatThrownBy(() -> refused.get(5, TimeUnit.SECONDS)).hasMessageContaining("does not match its sha256");
+    // the connection stayed: the next call goes through on it
+    var fine = modcron.callWithFiles("app-echo-file", new Check(2), Duration.ofSeconds(10), List.of(good),
+        List.of(file)).get(10, TimeUnit.SECONDS);
+    assertThat(fine.answer().payload().get("seq").asInt()).isEqualTo(3);
+    assertThat(modcron.closeReasons()).noneMatch(r -> r.contains("out of order"));
+  }
+
   private static String sha256(Path file) throws Exception {
     return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
   }

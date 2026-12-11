@@ -242,6 +242,8 @@ public final class Intake implements AutoCloseable {
         assembly.out = null;
         if (!matches) {
           inflow.assemblies.remove(chunk.messageId());
+          // the rest of its chunks (later attachments) are still coming: let them pass
+          inflow.skipping.add(chunk.messageId());
           deleteFiles(assembly.files);
           send(session, null, new Ack(chunk.messageId(), Result.REFUSED,
               "the attachment " + info.name() + " does not match its sha256"));
