@@ -295,6 +295,14 @@ public final class Intake implements AutoCloseable {
 
   private void arrived(Session session, Inflow inflow, Frame frame, List<AttachmentInfo> infos, UUID id) {
     long arrival = System.nanoTime();
+    for (AttachmentInfo info : infos) {
+      if (info.size() < 0 || info.size() > AttachmentInfo.MAX_SIZE) {
+        inflow.skipping.add(id);
+        send(session, null, new Ack(id, Result.REFUSED, "the attachment " + info.name() + " is " + info.size()
+            + " bytes; an attachment is at most " + AttachmentInfo.MAX_SIZE));
+        return;
+      }
+    }
     if (frame instanceof Frame.Msg msg && !Frame.validPriority(msg.priority())) {
       // refused alone: the messages behind it go on
       inflow.skipping.add(id);

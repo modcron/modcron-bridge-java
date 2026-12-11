@@ -373,6 +373,25 @@ class ProofTest {
     assertThat(app.status().isUp()).isTrue();
   }
 
+  @Test
+  void anAttachmentOf4GibOrMoreIsRefusedInWordsBeforeItIsSent() throws Exception {
+    app = appBuilder().build();
+    Path huge = dir.resolve("huge.bin");
+    try (java.io.RandomAccessFile file = new java.io.RandomAccessFile(huge.toFile(), "rw")) {
+      file.setLength(Frame.AttachmentInfo.MAX_SIZE + 1); // sparse: no 4 GiB written
+    }
+    try {
+      assertThatThrownBy(() -> app.send(new Document("huge"), new Attachment("huge.bin", "application/octet-stream",
+          huge))).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("at most 4294967295");
+      assertThatThrownBy(() -> app.call("echo-file", new Check(1), Duration.ofSeconds(1), Check.class,
+          new Attachment("huge.bin", "application/octet-stream", huge)))
+          .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("at most 4294967295");
+      assertThat(app.status().counts().waiting()).isZero();
+    } finally {
+      Files.delete(huge);
+    }
+  }
+
   private static String sha256(Path file) throws Exception {
     return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
   }

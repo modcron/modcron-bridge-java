@@ -182,6 +182,7 @@ public final class Bridge implements AutoCloseable {
         UUID.randomUUID().toString(), List.of(hop("event " + declared.name())), null);
     List<Outbox.AttachmentSource> sources = new ArrayList<>();
     for (Attachment attachment : attachments) {
+      checkSize(attachment);
       sources.add(new Outbox.AttachmentSource(attachment.name(), attachment.contentType(), attachment.file()));
     }
     Outbox.Entry entry;
@@ -243,6 +244,9 @@ public final class Bridge implements AutoCloseable {
    */
   public <T> ReceivedAnswer<T> callForAnswer(String to, Object request, Duration timeout, Class<T> answerType,
       Attachment... attachments) {
+    for (Attachment attachment : attachments) {
+      checkSize(attachment);
+    }
     Session session;
     synchronized (stateLock) {
       session = current;
@@ -298,6 +302,23 @@ public final class Bridge implements AutoCloseable {
     }
   }
 
+  /**
+   * Refuses, in words, an attachment the protocol cannot carry (4 GiB or more), before any of it is read; the size is
+   * checked again where it is measured, for a file that grows meanwhile.
+   */
+  private static void checkSize(Attachment attachment) {
+    long size;
+    try {
+      size = java.nio.file.Files.size(attachment.file());
+    } catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException("cannot read the attachment " + attachment.name(), e);
+    }
+    if (size > Frame.AttachmentInfo.MAX_SIZE) {
+      throw new IllegalArgumentException("the attachment " + attachment.name() + " is " + size
+          + " bytes; an attachment is at most " + Frame.AttachmentInfo.MAX_SIZE + " (4 GiB less one byte)");
+    }
+  }
+
   private static Frame.AttachmentInfo describe(Attachment attachment) {
     try (java.io.InputStream in = java.nio.file.Files.newInputStream(attachment.file())) {
       java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
@@ -307,6 +328,11 @@ public final class Bridge implements AutoCloseable {
       while ((n = in.read(buffer)) > 0) {
         digest.update(buffer, 0, n);
         size += n;
+      }
+      if (size > Frame.AttachmentInfo.MAX_SIZE) {
+        // grown past the limit since it was checked: refused here, where its size is measured
+        throw new IllegalArgumentException("the attachment " + attachment.name() + " is " + size
+            + " bytes; an attachment is at most " + Frame.AttachmentInfo.MAX_SIZE + " (4 GiB less one byte)");
       }
       return new Frame.AttachmentInfo(attachment.name(), attachment.contentType(), size,
           java.util.HexFormat.of().formatHex(digest.digest()));

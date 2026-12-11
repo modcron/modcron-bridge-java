@@ -159,10 +159,13 @@ public sealed interface Frame {
    *
    * @param name its file name
    * @param contentType its media type
-   * @param size its length in bytes
+   * @param size its length in bytes, at most {@link #MAX_SIZE}
    * @param sha256 its SHA-256, lower-case hexadecimal
    */
-  record AttachmentInfo(String name, String contentType, long size, String sha256) {}
+  record AttachmentInfo(String name, String contentType, long size, String sha256) {
+    /** The largest attachment: chunk offsets are unsigned 32-bit numbers, so 4 GiB less one byte. */
+    public static final long MAX_SIZE = 0xFFFF_FFFFL;
+  }
 
   /** A message's priority when it does not give one: the middle of Modcron's scale, 0 (most urgent) to 9. */
   int DEFAULT_PRIORITY = 5;

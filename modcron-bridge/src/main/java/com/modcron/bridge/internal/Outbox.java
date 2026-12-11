@@ -484,6 +484,12 @@ public final class Outbox implements AutoCloseable {
           size = in.transferTo(stream);
           out.force(true);
         }
+        if (size > AttachmentInfo.MAX_SIZE) {
+          // grown past the limit since it was checked: refused here, where its size is measured
+          deleteAttachments(id, i + 1);
+          throw new IllegalArgumentException("the attachment " + source.name() + " is " + size
+              + " bytes; an attachment is at most " + AttachmentInfo.MAX_SIZE + " (4 GiB less one byte)");
+        }
         infos.add(new AttachmentInfo(source.name(), source.contentType(), size,
             HexFormat.of().formatHex(digest.digest())));
       } catch (IOException e) {
