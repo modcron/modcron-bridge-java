@@ -51,6 +51,8 @@ A handler that throws sends its words back to the Modcron node's error output. *
 crash, with the same `BridgeContext` id: make it safe to repeat, or check the id.** (At most the message in hand per
 name: the one whose handler was running, or had just returned before its acknowledgement was on disk.)
 When the outbox is full (10,000 events or 100 MiB by default), `send` throws `BridgeOutboxFull`, in words.
+The ids of messages taken are kept for 24 hours, on disk and in memory, about 82 bytes each: an app taking 12
+messages a second all day holds about a million, some 80 MB of heap. Size the heap for the traffic you expect.
 
 **Pairing.** The starter serves a small pairing page at `/admin/modcron-bridge`: the bridge's state, and a button that
 makes a pairing code to paste into a new Bridge pairing in Modcron (valid 10 minutes, used once). The page refuses
