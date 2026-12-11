@@ -1,6 +1,7 @@
 # Modcron Bridge for Java
 
-**Work in progress: not released yet.**
+**Work in progress: not released yet.** It has not yet been tried against a real Modcron server, only against the
+stand-in Modcron in its own tests.
 
 A small Java library, with a Spring Boot starter on top, that joins a web app to a [Modcron](https://modcron.com)
 server by one paired, encrypted, reliable connection: a **bridge**.
