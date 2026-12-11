@@ -113,6 +113,8 @@ protocol module):
 - the published Noise test vectors for `Noise_XX_25519_ChaChaPoly_SHA256`;
 - 100,000 messages across both ways with the connection cut at random and each side restarted from its files: none
   lost, none handed on twice, order per name kept (in memory, and over real WebSockets in a Spring Boot app);
+- half-open links (only one side told, as a vehicle losing signal), both ways, with the reconnect racing the
+  other side's timeout: well before it, at about the same moment, and after it;
 - the app in a process of its own, killed hard (`destroyForcibly`) twice mid-run and started again from its files:
   none lost, order per name kept, its events never handed on twice; of Modcron's messages only the one in a handler's
   hand at the kill can come again, with the same message id;

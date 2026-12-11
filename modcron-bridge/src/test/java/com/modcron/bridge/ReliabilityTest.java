@@ -3,6 +3,7 @@ package com.modcron.bridge;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.modcron.bridge.protocol.Frame;
+import com.modcron.bridge.protocol.session.Timing;
 import com.modcron.bridge.standin.MemoryWire;
 import com.modcron.bridge.standin.StandInModcron;
 import java.net.URI;
@@ -26,9 +27,34 @@ import tools.jackson.databind.JsonNode;
 /**
  * 100,000 messages across both ways with the connection cut at random and each side restarted from its files: none
  * lost, none handed on twice, order per name kept. Fixed seed.
+ *
+ * <p>Every few cuts is half-open, as a vehicle losing signal: nothing gets through and only one side is told. When the
+ * app is told, the stand-in finds out from its own liveness timeout and then reconnects. When the stand-in is told, it
+ * reconnects racing the app's timeout: well before it (the newer connection replaces a session the app still thinks
+ * alive), at about the same moment, or after it.
  */
 class ReliabilityTest {
   static final long SEED = 20261210L;
+  /** Short liveness times on both sides, so half-open links are found out within the run. */
+  static final Timing TIMING = new Timing(Duration.ofMillis(200), Duration.ofMillis(600));
+  /** Every this many cuts, one is half-open. */
+  static final int HALF_OPEN_EVERY = 6;
+
+  /** The half-open cuts, in turn: who is told, and when the stand-in reconnects if it is. */
+  enum HalfOpen {
+    APP_TOLD(true, 0),
+    MODCRON_TOLD_RECONNECTS_WELL_BEFORE_THE_APP_TIMES_OUT(false, 150),
+    MODCRON_TOLD_RECONNECTS_AS_THE_APP_TIMES_OUT(false, 600),
+    MODCRON_TOLD_RECONNECTS_AFTER_THE_APP_TIMED_OUT(false, 1_000);
+
+    final boolean appTold;
+    final long reconnectMillis;
+
+    HalfOpen(boolean appTold, long reconnectMillis) {
+      this.appTold = appTold;
+      this.reconnectMillis = reconnectMillis;
+    }
+  }
 
   @BridgeEvent(name = "signup", description = "A visitor signed up")
   record Signup(int seq, String email) {}
@@ -97,12 +123,13 @@ class ReliabilityTest {
 
   private Bridge startApp() {
     return Bridge.builder().name("test-app").dataDir(dir.resolve("app")).events(Signup.class, Visit.class)
-        .handlers(appHandlers).firstBusyWait(Duration.ofMillis(50)).build();
+        .handlers(appHandlers).firstBusyWait(Duration.ofMillis(50)).timing(TIMING).build();
   }
 
   private StandInModcron startModcron() {
     wire = new MemoryWire(() -> app, 20);
-    return new StandInModcron(StandInModcron.Settings.of("modcron-1", dir.resolve("modcron")), wire, flows);
+    return new StandInModcron(StandInModcron.Settings.of("modcron-1", dir.resolve("modcron")).timing(TIMING), wire,
+        flows);
   }
 
   @Test
@@ -194,6 +221,7 @@ class ReliabilityTest {
     boolean appRestarted = false;
     boolean modcronRestarted = false;
     int cuts = 0;
+    Map<HalfOpen, Integer> halfOpen = new java.util.EnumMap<>(HalfOpen.class);
     while (threads.stream().anyMatch(Thread::isAlive)) {
       Thread.sleep(20 + random.nextInt(200));
       long done = progress.get();
@@ -216,20 +244,32 @@ class ReliabilityTest {
           modcronLock.writeLock().unlock();
         }
         modcronRestarted = true;
+      } else if (cuts % HALF_OPEN_EVERY == HALF_OPEN_EVERY - 1) {
+        HalfOpen kind = HalfOpen.values()[halfOpen.values().stream().mapToInt(Integer::intValue).sum()
+            % HalfOpen.values().length];
+        // jitter around the app's timeout, so "about the same moment" falls on either side of it across runs
+        wire.halfCut(kind.appTold, kind.reconnectMillis + random.nextInt(50));
+        halfOpen.merge(kind, 1, Integer::sum);
+        cuts++;
+        Thread.sleep(kind.reconnectMillis);
       } else {
         wire.cut();
         cuts++;
       }
     }
     assertThat(appRestarted && modcronRestarted).isTrue();
+    // the fixed seed must meet every kind; a fresh seed with a short run may not
+    assertThat(seed != SEED || halfOpen.size() == HalfOpen.values().length).as("every kind of half-open cut came")
+        .isTrue();
+    assertThat(halfOpen.keySet()).as("only known kinds").isSubsetOf(java.util.EnumSet.allOf(HalfOpen.class));
 
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
     while (System.nanoTime() < end && !(size(flows, "signup") == events && size(flows, "visit") == events
         && sendsHandled() == sends && app.status().counts().waiting() == 0 && modcron.waiting() == 0)) {
       Thread.sleep(50);
     }
-    String report = String.format("seed %d: %d cuts; app calls %d answered, %d failed (%d tries offline); modcron "
-        + "calls %d answered, %d failed", seed, cuts, appCallsAnswered.get(), appCallsFailed.get(),
+    String report = String.format("seed %d: %d cuts (half-open %s); app calls %d answered, %d failed (%d tries offline); modcron "
+        + "calls %d answered, %d failed", seed, cuts, halfOpen, appCallsAnswered.get(), appCallsFailed.get(),
         appCallsOffline.get(), modcronCallsAnswered.get(), modcronCallsFailed.get());
     System.out.println("reliability: " + report);
     failures.forEach((words, n) -> System.out.println("  " + n + " x " + words));
