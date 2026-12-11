@@ -231,8 +231,29 @@ class SessionTest {
         .contains("the other side is gone: nothing heard for 800 ms");
   }
 
+  @Test
+  void aPingIsAnsweredWithoutHoldingUpTheReader() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    Pair pair = connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
+    pair.listeningSide().opened.get(5, TimeUnit.SECONDS);
+    pair.connectingSide().opened.get(5, TimeUnit.SECONDS);
+    // the listening side can no longer write: its pong waits; its reading must not
+    pair.links().get(1).stuck = true;
+    UUID id = UUID.randomUUID();
+    pair.connecting().send(new Frame.Ping(java.time.Instant.now()));
+    pair.connecting().send(new Withdraw(id));
+    awaitSize(pair.listeningSide().received, 1, 300);
+    assertThat(pair.listeningSide().received).contains(new Withdraw(id));
+  }
+
   private static void awaitSize(List<?> list, int size) throws InterruptedException {
-    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    awaitSize(list, size, 5_000);
+  }
+
+  private static void awaitSize(List<?> list, int size, long millis) throws InterruptedException {
+    long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
     while (list.size() < size && System.nanoTime() < end) {
       Thread.sleep(10);
     }

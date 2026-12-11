@@ -14,6 +14,8 @@ final class MemoryLink implements Link {
   private volatile boolean closed;
   volatile Consumer<ByteBuffer> tap = b -> {};
   volatile boolean muted;
+  /** When set, sends never complete: a peer that has stopped reading, with every buffer full. */
+  volatile boolean stuck;
 
   static MemoryLink[] pair() {
     MemoryLink a = new MemoryLink();
@@ -32,6 +34,9 @@ final class MemoryLink implements Link {
   public CompletableFuture<Void> send(ByteBuffer message) {
     if (closed) {
       return CompletableFuture.failedFuture(new IllegalStateException("closed"));
+    }
+    if (stuck) {
+      return new CompletableFuture<>();
     }
     ByteBuffer copy = ByteBuffer.allocate(message.remaining()).put(message).flip();
     tap.accept(copy.duplicate());

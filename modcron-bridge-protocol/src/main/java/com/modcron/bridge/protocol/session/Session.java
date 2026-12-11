@@ -291,7 +291,15 @@ public final class Session {
       case Hello hello -> hello(hello);
       case Ping ping -> {
         requireOpen();
-        send(new Pong(Instant.now()));
+        // never written on the reading thread: a reader waiting to write cannot read, and with both sides backed up
+        // the two readers would wait on each other until the liveness timeout
+        Thread.ofVirtual().name("modcron-bridge-pong").start(() -> {
+          try {
+            send(new Pong(Instant.now()));
+          } catch (SessionClosed e) {
+            // nothing to answer on
+          }
+        });
       }
       case Pong pong -> requireOpen();
       default -> {
