@@ -22,6 +22,10 @@ _Avoid_: registration, binding
 one-time token and the maker's key fingerprint. Valid 10 minutes, usable once.
 _Avoid_: invite, token (the token is one part of it)
 
+**Pairing page** — The app's small admin page that shows the bridge's state and makes a pairing code. Open only to
+whom the app says is admin.
+_Avoid_: pairing endpoint, setup page
+
 **Maker** — The side that makes a pairing code. The **paster** is the side it is pasted into. Either may be the
 listening side. Making or pasting a code ends that side's earlier pairing.
 _Avoid_: issuer, consumer
@@ -54,7 +58,8 @@ name, too large, refused). A message is sent again until acknowledged.
 _Avoid_: receipt, confirmation
 
 **Outbox** — The app's queue of messages not yet acknowledged, on disk, bounded. On a Modcron server the same role is
-played by the sending node's inbox.
+played by the sending node's inbox. A message unacknowledged 24 hours after it was first sent is **given up** ("it may
+have been delivered").
 _Avoid_: queue (alone), buffer
 
 **Window** — The most message bytes a sender may have unacknowledged at once on one connection (4 MiB by default),

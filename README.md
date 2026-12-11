@@ -1,6 +1,6 @@
 # Modcron Bridge for Java
 
-**Work in progress: not released, not usable yet.**
+**Work in progress: not released yet.**
 
 A small Java library, with a Spring Boot starter on top, that joins a web app to a [Modcron](https://modcron.com)
 server by one paired, encrypted, reliable connection: a **bridge**.
@@ -13,33 +13,107 @@ server by one paired, encrypted, reliable connection: a **bridge**.
 - The app only listens (one WebSocket path on its own port); Modcron dials out. So a Modcron behind a firewall
   reaches an app in the cloud, with no inbound route to Modcron needed.
 
+## In a Spring Boot app
+
+Add `com.modcron:modcron-bridge-spring-boot-starter` (from `https://repo.luumo.ai/releases`) and three settings:
+
+```yaml
+modcron.bridge:
+  name: investor-site          # what Modcron shows
+  path: /modcron-bridge        # where the app listens (default)
+  data-dir: data/bridge        # outbox, ids seen, keys (default)
+```
+
+Then:
+
 ```java
+// 1. Events the app sends: a record, named and described once (found in the app's packages).
 @BridgeEvent(name = "signup", description = "A visitor signed up for updates")
 public record Signup(String email, String name, Instant at) {}
 
-bridge.send(new Signup(email, name, now));      // on disk when it returns; delivered once, in order
+bridge.send(new Signup(email, name, now));      // on disk when it returns; delivered once, in order per name
 
+// 2. Calls the app accepts: methods of any bean. The return value answers a Bridge Call; void for Bridge Out.
 @BridgeHandler(name = "create-invite", description = "Makes an invite link for an email address")
-public InviteLink createInvite(InviteRequest r) { ... }   // what Modcron's Bridge Call gets back
+public InviteLink createInvite(InviteRequest r) { ... }
 
-Quote q = bridge.call("quote", request, Duration.ofSeconds(10), Quote.class);
+// 3. Calls the app makes, to a Bridge In with a reply connector in Modcron.
+CreditCheck c = bridge.call("credit-check", request, Duration.ofSeconds(10), CreditCheck.class);
+// throws BridgeOffline, BridgeTimedOut (withdrawn: never handed on late), or BridgeRefused (words from Modcron)
 ```
 
-The wire protocol is written down in [docs/protocol.md](docs/protocol.md). Modcron's side is the Bridge plugin
-(`modcron-nodes-bridge`); two Modcron servers can be bridged with the same protocol.
+A handler that throws sends its words back to the Modcron node's error output. If the app stops inside a handler,
+Modcron sends the message again: `BridgeContext.messageId()` is the same, for a handler that must not run twice.
+When the outbox is full (10,000 events or 100 MiB by default), `send` throws `BridgeOutboxFull`, in words.
+
+**Pairing.** The starter serves a small pairing page at `/admin/modcron-bridge`: the bridge's state, and a button that
+makes a pairing code to paste into a new Bridge pairing in Modcron (valid 10 minutes, used once). The page refuses
+everyone until the app declares who may use it, with its own admin login:
+
+```java
+@Bean
+ModcronBridgeAdmin bridgeAdmin(AdminSessions sessions) {
+  return request -> sessions.isAdmin(request);
+}
+```
+
+Or pair the other way round: make the code in Modcron and set `modcron.bridge.pair-with: mcb1:…` (taken once).
+
+**Seeing it.** `bridge.status()`; Spring events `BridgeUpEvent` and `BridgeDownEvent`; a health indicator
+(`modcronBridge`: up when Modcron is connected); Micrometer meters `modcron.bridge.waiting`, `.sent`, `.failed` and
+`.received` when Micrometer is there.
+
+**Behind nginx**, give the path its own `location` with the WebSocket upgrade, no buffering and a long read timeout:
+
+```nginx
+location /modcron-bridge {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_buffering off;
+    proxy_read_timeout 1h;
+}
+```
+
+All settings: `name`, `path`, `data-dir`, `address` (put in pairing codes; default worked out from the request),
+`admin-path`, `pair-with`, `max-message-bytes` (64 MiB), `window-bytes` (4 MiB), `outbox.max-messages`,
+`outbox.max-bytes`.
+
+## Without Spring
+
+`Bridge.builder().name(...).dataDir(...).events(...).handlers(...).build()`, and hand each WebSocket connection at your
+path to `bridge.accept(link)`: a `Link` sends binary messages; feed what arrives to the returned session's `received`
+and the closing to `linkClosed`.
 
 ## Modules
 
-- `modcron-bridge-protocol`: the protocol (frames, encryption, pairing codes), plain Java, no dependencies beyond the
-  JDK and Jackson. Used by both the library and the Modcron plugin.
-- `modcron-bridge`: the library (outbox, acknowledgements, events, calls).
+- `modcron-bridge-protocol`: the protocol (Noise encryption, frames, pairing codes, sessions with liveness, and a
+  WebSocket dialler for the connecting side), plain Java, no dependencies beyond the JDK and Jackson. Used by both the
+  library and the Modcron plugin, in either role.
+- `modcron-bridge`: the library (outbox, ids seen, acknowledgements, events, calls).
 - `modcron-bridge-spring-boot-starter`: Spring Boot auto-configuration.
 
-Maven coordinates: `com.modcron:modcron-bridge` (and the two others), published to `https://repo.luumo.ai/releases`.
+The wire protocol is written down in [docs/protocol.md](docs/protocol.md); decisions in [docs/adr/](docs/adr/); words
+in [GLOSSARY.md](GLOSSARY.md).
 
-## Build
+## Build and proof
 
-Needs Java 21 or newer and Maven: `mvn verify`.
+Needs Java 21 or newer and Maven: `mvn verify`. Error Prone and javadoc run at zero warnings.
+
+The tests are the proof, with fixed seeds, against a stand-in Modcron in test scope (a connecting side built on the
+protocol module):
+
+- the published Noise test vectors for `Noise_XX_25519_ChaChaPoly_SHA256`;
+- 100,000 messages across both ways with the connection cut at random and each side restarted from its files: none
+  lost, none handed on twice, order per name kept (in memory, and over real WebSockets in a Spring Boot app);
+- a call whose time runs out before its acknowledgement is withdrawn and never handed on;
+- a 16 MiB attachment; a slow receiver holding the sender back within the window;
+- 5,000 events through a day offline (the clock sped up), a full outbox refused in words, and a message given up 24
+  hours after it was first sent;
+- version mismatch refused in words both ways; an unpaired key refused.
+
+`mvn verify -Pexplore -Dexplore.runs=10` runs the 100,000-message proof with fresh seeds and only reports.
 
 ## Licence
 
