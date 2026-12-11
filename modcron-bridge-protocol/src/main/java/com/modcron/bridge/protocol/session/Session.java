@@ -242,6 +242,10 @@ public final class Session {
       close("protocol broken: " + e.getMessage());
     } catch (SessionClosed e) {
       finish(e.getMessage());
+    } catch (RuntimeException e) {
+      // a bad key from the other side, a pairing file that cannot be saved, a listener that failed: never leave the
+      // session open and silent until the liveness timeout
+      close("this side failed: " + e);
     }
   }
 

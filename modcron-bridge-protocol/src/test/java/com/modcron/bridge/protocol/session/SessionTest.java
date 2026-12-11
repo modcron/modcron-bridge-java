@@ -40,6 +40,7 @@ class SessionTest {
     final CompletableFuture<Hello> opened = new CompletableFuture<>();
     final CompletableFuture<String> closed = new CompletableFuture<>();
     final List<Object> received = new CopyOnWriteArrayList<>();
+    volatile RuntimeException failOnFrame;
 
     @Override
     public void opened(Session session, Hello other) {
@@ -48,6 +49,9 @@ class SessionTest {
 
     @Override
     public void frame(Session session, Frame frame) {
+      if (failOnFrame != null) {
+        throw failOnFrame;
+      }
       received.add(frame);
     }
 
@@ -121,6 +125,21 @@ class SessionTest {
     Pair later = connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
     assertThat(later.connectingSide().opened.get(5, TimeUnit.SECONDS).name()).isEqualTo("investor-site");
     assertThat(later.listeningSide().opened.get(5, TimeUnit.SECONDS).token()).isNull();
+  }
+
+  @Test
+  void aFailureOnThisSideClosesTheSessionInWordsAtOnce() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(URI.create("ws://localhost/modcron-bridge")));
+    Pair pair = connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
+    pair.listeningSide().opened.get(5, TimeUnit.SECONDS);
+    pair.listeningSide().failOnFrame = new IllegalStateException("the disk is full");
+    pair.connecting().send(new Withdraw(UUID.randomUUID()));
+    // well within the liveness timeout (800 ms here): closed by the failure, not by silence
+    assertThat(pair.listeningSide().closed.get(500, TimeUnit.MILLISECONDS))
+        .contains("this side failed").contains("the disk is full");
+    assertThat(pair.connectingSide().closed.get(500, TimeUnit.MILLISECONDS)).contains("this side failed");
   }
 
   @Test
