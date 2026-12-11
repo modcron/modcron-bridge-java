@@ -35,7 +35,9 @@ class ConnectorTest {
     AtomicInteger accepted = new AtomicInteger();
     List<Socket> held = new CopyOnWriteArrayList<>();
     ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
-    try (ServerSocket silent = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+    // closed by hand in the inner finally, before the acceptor is joined
+    ServerSocket silent = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+    try {
       Thread acceptor = Thread.ofPlatform().daemon().name("silent-listener").start(() -> {
         while (!silent.isClosed()) {
           try {
@@ -79,7 +81,9 @@ class ConnectorTest {
     AtomicInteger accepted = new AtomicInteger();
     List<Socket> held = new CopyOnWriteArrayList<>();
     ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
-    try (ServerSocket server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+    // closed by hand in the inner finally, before the acceptor is joined
+    ServerSocket server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+    try {
       Thread acceptor = Thread.ofPlatform().daemon().name("oversized-sender").start(() -> {
         while (!server.isClosed()) {
           try {
@@ -166,7 +170,9 @@ class ConnectorTest {
     List<Socket> held = new CopyOnWriteArrayList<>();
     List<String> lateSocketFate = new CopyOnWriteArrayList<>();
     ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
-    try (ServerSocket late = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+    // closed by hand in the inner finally, before the acceptor is joined
+    ServerSocket late = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+    try {
       Thread acceptor = Thread.ofPlatform().daemon().name("late-answerer").start(() -> {
         try {
           Socket socket = late.accept();
