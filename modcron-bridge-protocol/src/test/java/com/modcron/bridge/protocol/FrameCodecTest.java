@@ -107,4 +107,30 @@ class FrameCodecTest {
     assertThat(Frame.validPriority(0)).isTrue();
     assertThat(Frame.validPriority(9)).isTrue();
   }
+
+  @Test
+  void theJsonPartIsAtMost16MibCountedAsReceived() {
+    ObjectNode small = FrameCodec.mapper().createObjectNode().put("text", "x".repeat(100_000));
+    FrameCodec.Encoded fits = FrameCodec.encode(new Msg(ID, "a", false, null, small, null, null, null, null, null));
+    FrameCodec.Reader reader = new FrameCodec.Reader(FrameCodec.MAX_JSON_BYTES);
+    Object read = null;
+    for (byte[] part : fits.parts()) {
+      read = reader.read(part);
+    }
+    assertThat(read).isInstanceOf(Msg.class);
+    assertThat(reader.lastJsonBytes()).isEqualTo(fits.jsonBytes());
+
+    ObjectNode big = FrameCodec.mapper().createObjectNode().put("text", "x".repeat(FrameCodec.MAX_JSON_BYTES));
+    Msg overMsg = new Msg(ID, "a", false, null, big, null, null, null, null, null);
+    FrameCodec.Encoded over = FrameCodec.encode(overMsg);
+    assertThat(FrameCodec.jsonBytes(overMsg)).isEqualTo(over.jsonBytes());
+    assertThatThrownBy(() -> FrameCodec.requireJsonWithinLimit(overMsg, "the event"))
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("at most 16 MiB");
+    FrameCodec.Reader receiving = new FrameCodec.Reader(FrameCodec.MAX_JSON_BYTES);
+    assertThatThrownBy(() -> {
+      for (byte[] part : over.parts()) {
+        receiving.read(part);
+      }
+    }).isInstanceOf(ProtocolViolation.class).hasMessage("JSON part over 16 MiB");
+  }
 }

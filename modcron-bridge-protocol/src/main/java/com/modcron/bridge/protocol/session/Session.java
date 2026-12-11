@@ -36,7 +36,6 @@ public final class Session {
   /** The Noise prologue. It carries no version, so that a mismatch can be refused in words. */
   public static final byte[] PROLOGUE = "modcron-bridge".getBytes(StandardCharsets.US_ASCII);
 
-  private static final long JSON_SLACK_BYTES = 1L << 20;
 
   private enum State { HANDSHAKE, HELLO, OPEN, CLOSED }
 
@@ -74,7 +73,7 @@ public final class Session {
     this.handshake = connecting
         ? NoiseHandshake.initiator(PROLOGUE, pairing.ownKeys(), random)
         : NoiseHandshake.responder(PROLOGUE, pairing.ownKeys(), random);
-    this.reader = new FrameCodec.Reader(ownHello.maxMessageBytes() + JSON_SLACK_BYTES);
+    this.reader = new FrameCodec.Reader(FrameCodec.MAX_JSON_BYTES);
     this.startedNanos = System.nanoTime();
     this.lastSentNanos = startedNanos;
     this.lastReceivedNanos = startedNanos;
@@ -142,6 +141,14 @@ public final class Session {
   public long windowBytes() {
     Hello other = otherHello;
     return other == null ? ownHello.windowBytes() : Math.min(ownHello.windowBytes(), other.windowBytes());
+  }
+
+  /**
+   * {@return the length of the JSON of the frame being handed on now, as it came} For the listener, during its
+   * {@code frame} call.
+   */
+  public int lastFrameJsonBytes() {
+    return reader.lastJsonBytes();
   }
 
   /** {@return why the session closed, or null while it is not closed} */

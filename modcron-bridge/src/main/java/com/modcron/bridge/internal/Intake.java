@@ -309,7 +309,9 @@ public final class Intake implements AutoCloseable {
       send(session, null, new Ack(id, Result.REFUSED, "priority " + msg.priority() + " is outside 0–9"));
       return;
     }
-    long size = FrameCodec.encode(frame).jsonBytes() + infos.stream().mapToLong(AttachmentInfo::size).sum();
+    // measured from what the reader took, not by writing the frame again
+    long json = session.lastFrameJsonBytes() > 0 ? session.lastFrameJsonBytes() : FrameCodec.encode(frame).jsonBytes();
+    long size = json + infos.stream().mapToLong(AttachmentInfo::size).sum();
     if (size > maxMessageBytes) {
       inflow.skipping.add(id);
       send(session, null, new Ack(id, Result.TOO_LARGE, "too large: " + size + " bytes; this side takes at most "
@@ -479,9 +481,18 @@ public final class Intake implements AutoCloseable {
     }
     Outbox.Entry entry = null;
     SeenIds.Mark mark;
+    Frame.Answer answer = null;
+    if (msg.call()) {
+      answer = new Frame.Answer(UUID.randomUUID(), msg.id(), result.payload(), null, null, null);
+      try {
+        FrameCodec.requireJsonWithinLimit(answer, "its answer");
+      } catch (IllegalArgumentException e) {
+        refuse(session, msg.id(), "the handler ran, but its answer is too large: " + e.getMessage());
+        return;
+      }
+    }
     try {
-      if (msg.call()) {
-        Frame.Answer answer = new Frame.Answer(UUID.randomUUID(), msg.id(), result.payload(), null, null, null);
+      if (answer != null) {
         entry = appendAnswer(answer, result.attachments());
       }
       mark = seen.record(msg.id(), clock.instant(), "taken", null);

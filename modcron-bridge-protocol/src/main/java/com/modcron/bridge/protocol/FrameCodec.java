@@ -25,6 +25,9 @@ public final class FrameCodec {
 
   /** The most JSON one transport message carries. */
   public static final int MAX_PART_BYTES = NoiseTransport.MAX_PLAINTEXT_BYTES - 1;
+  /** The longest JSON part of a frame: larger data goes in attachments. A fixed rule of the protocol. */
+  public static final int MAX_JSON_BYTES = 16 << 20;
+
   /** The most attachment data one chunk carries. */
   public static final int MAX_CHUNK_DATA_BYTES = NoiseTransport.MAX_PLAINTEXT_BYTES - 1 - Chunk.HEADER_BYTES;
 
@@ -37,6 +40,45 @@ public final class FrameCodec {
   /** {@return the JSON mapper frames are written and read with} */
   public static JsonMapper mapper() {
     return MAPPER;
+  }
+
+  /**
+   * Refuses, in words, a frame whose JSON part is over {@link #MAX_JSON_BYTES}: the sender says so before anything is
+   * sent, as the receiving side would end the link on it.
+   *
+   * @param frame the frame
+   * @param what what it is, for the words ("the event", "the answer")
+   * @throws IllegalArgumentException if its JSON part is too long
+   */
+  public static void requireJsonWithinLimit(Frame frame, String what) {
+    long bytes = jsonBytes(frame);
+    if (bytes > MAX_JSON_BYTES) {
+      throw new IllegalArgumentException(what + " is " + bytes + " bytes of JSON; the JSON part is at most 16 MiB: "
+          + "put large data in an attachment");
+    }
+  }
+
+  /**
+   * Counts a frame's JSON bytes without keeping them.
+   *
+   * @param frame the frame
+   * @return the length of its JSON
+   */
+  public static long jsonBytes(Frame frame) {
+    long[] count = new long[1];
+    java.io.OutputStream counter = new java.io.OutputStream() {
+      @Override
+      public void write(int b) {
+        count[0]++;
+      }
+
+      @Override
+      public void write(byte[] b, int off, int len) {
+        count[0] += len;
+      }
+    };
+    MAPPER.writeValue(counter, frame);
+    return count[0];
   }
 
   /**
@@ -106,6 +148,7 @@ public final class FrameCodec {
   public static final class Reader {
     private final long maxJsonBytes;
     private ByteArrayOutputStream pending;
+    private int lastJsonBytes;
 
     /**
      * Makes a reader.
@@ -145,6 +188,7 @@ public final class FrameCodec {
             json = pending.toByteArray();
             pending = null;
           }
+          lastJsonBytes = json.length;
           yield parse(json);
         }
         case BINARY -> chunk(plaintext);
@@ -152,12 +196,18 @@ public final class FrameCodec {
       };
     }
 
+    /** {@return the length of the JSON of the last frame read, as it came: no frame is written again to measure it} */
+    public int lastJsonBytes() {
+      return lastJsonBytes;
+    }
+
     private void append(byte[] plaintext) {
       if (pending == null) {
         pending = new ByteArrayOutputStream();
       }
       if (pending.size() + plaintext.length - 1 > maxJsonBytes) {
-        throw new ProtocolViolation("a JSON frame longer than " + maxJsonBytes + " bytes");
+        throw new ProtocolViolation(maxJsonBytes == MAX_JSON_BYTES ? "JSON part over 16 MiB"
+            : "a JSON frame longer than " + maxJsonBytes + " bytes");
       }
       pending.write(plaintext, 1, plaintext.length - 1);
     }

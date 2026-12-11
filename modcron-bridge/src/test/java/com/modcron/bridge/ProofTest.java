@@ -392,6 +392,15 @@ class ProofTest {
     }
   }
 
+  @Test
+  void anEventWhoseJsonIsOver16MibIsRefusedInWordsBeforeItIsSent() throws Exception {
+    app = appBuilder().build();
+    String huge = "x".repeat(16 << 20);
+    assertThatThrownBy(() -> app.send(new Signup(1, huge))).isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("the JSON part is at most 16 MiB");
+    assertThat(app.status().counts().waiting()).isZero();
+  }
+
   private static String sha256(Path file) throws Exception {
     return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
   }
