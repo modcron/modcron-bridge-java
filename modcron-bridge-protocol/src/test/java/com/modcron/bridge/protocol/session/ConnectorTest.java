@@ -122,12 +122,25 @@ class ConnectorTest {
   /** Answers the WebSocket upgrade, then sends one binary message larger than any Noise message. */
   private static void answerUpgradeThenSendOversized(Socket socket)
       throws IOException, java.security.NoSuchAlgorithmException {
+    if (!answerUpgrade(socket, 0)) {
+      return;
+    }
+    OutputStream out = socket.getOutputStream();
+    int size = Connector.MAX_MESSAGE_BYTES + 1_000;
+    out.write(new byte[] {(byte) 0x82, 127, 0, 0, 0, 0, 0, (byte) (size >>> 16), (byte) (size >>> 8), (byte) size});
+    out.write(new byte[size]);
+    out.flush();
+  }
+
+  /** Reads the WebSocket upgrade request and, after a wait, answers it; false if the client went first. */
+  private static boolean answerUpgrade(Socket socket, long waitMillis)
+      throws IOException, java.security.NoSuchAlgorithmException {
     InputStream in = socket.getInputStream();
     StringBuilder request = new StringBuilder();
     while (!request.toString().endsWith("\r\n\r\n")) {
       int b = in.read();
       if (b < 0) {
-        return;
+        return false;
       }
       request.append((char) b);
     }
@@ -135,13 +148,70 @@ class ConnectorTest {
         .startsWith("sec-websocket-key:")).findFirst().orElseThrow().substring(18).trim();
     String accept = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-1").digest(
         (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").getBytes(StandardCharsets.US_ASCII)));
+    try {
+      Thread.sleep(waitMillis);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
     OutputStream out = socket.getOutputStream();
     out.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
         + "Sec-WebSocket-Accept: " + accept + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
-    int size = Connector.MAX_MESSAGE_BYTES + 1_000;
-    out.write(new byte[] {(byte) 0x82, 127, 0, 0, 0, 0, 0, (byte) (size >>> 16), (byte) (size >>> 8), (byte) size});
-    out.write(new byte[size]);
     out.flush();
+    return true;
+  }
+
+  @Test
+  void anOpeningThatSucceedsAfterItWasGivenUpIsClosedAtOnce() throws Exception {
+    List<Socket> held = new CopyOnWriteArrayList<>();
+    List<String> lateSocketFate = new CopyOnWriteArrayList<>();
+    ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+    try (ServerSocket late = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+      Thread acceptor = Thread.ofPlatform().daemon().name("late-answerer").start(() -> {
+        try {
+          Socket socket = late.accept();
+          held.add(socket);
+          // answer well after the dialler's 300 ms, then see whether the client keeps the connection
+          if (answerUpgrade(socket, 800)) {
+            socket.setSoTimeout(2_000);
+            try {
+              lateSocketFate.add(socket.getInputStream().read() < 0 ? "closed" : "data");
+            } catch (java.net.SocketTimeoutException e) {
+              lateSocketFate.add("kept open");
+            } catch (IOException e) {
+              lateSocketFate.add("closed");
+            }
+          }
+          while (!late.isClosed()) {
+            held.add(late.accept());
+          }
+        } catch (IOException | java.security.NoSuchAlgorithmException e) {
+          // the listener closed
+        }
+      });
+      Connector connector = new Connector(URI.create("ws://127.0.0.1:" + late.getLocalPort() + "/modcron-bridge"),
+          link -> {
+            throw new AssertionError("no session on an opening that was given up");
+          }, scheduler, new Random(1), Dialler.jdk(), Duration.ofSeconds(10), Duration.ofSeconds(10),
+          Duration.ofMillis(300));
+      try {
+        connector.start();
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (lateSocketFate.isEmpty() && System.nanoTime() < end) {
+          Thread.sleep(20);
+        }
+        assertThat(lateSocketFate).as("the late connection").containsExactly("closed");
+      } finally {
+        connector.close();
+        late.close();
+        acceptor.join(2_000);
+      }
+    } finally {
+      for (Socket socket : held) {
+        socket.close();
+      }
+      scheduler.shutdownNow();
+    }
   }
 
   @Test

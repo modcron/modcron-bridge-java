@@ -88,9 +88,10 @@ public interface Dialler extends AutoCloseable {
       CompletableFuture<Link> link = open.thenApply(ws -> new SocketLink(ws, listener));
       var unused = link.whenComplete((l, failure) -> {
         if (failure != null) {
-          // given up (cancelled, or timed out): should the socket open after all, close it at once
+          // given up (cancelled, or timed out): the client may still finish the opening; the listener then closes the
+          // socket at once, so no connection is left that nobody holds
+          listener.giveUp();
           open.cancel(true);
-          var late = open.thenAccept(WebSocket::abort);
         }
       });
       return link;
@@ -106,13 +107,39 @@ public interface Dialler extends AutoCloseable {
       private final Inbound inbound;
       private final ByteArrayOutputStream partial = new ByteArrayOutputStream();
       private boolean ended;
+      private boolean givenUp;
+      private WebSocket opened;
 
       Listener(Inbound inbound) {
         this.inbound = inbound;
       }
 
+      /** The opening was given up: a socket that opens anyway is closed at once. */
+      void giveUp() {
+        WebSocket late;
+        synchronized (this) {
+          givenUp = true;
+          late = opened;
+        }
+        if (late != null) {
+          late.abort();
+        }
+      }
+
       @Override
       public void onOpen(WebSocket webSocket) {
+        boolean late;
+        synchronized (this) {
+          opened = webSocket;
+          late = givenUp;
+          if (late) {
+            ended = true;
+          }
+        }
+        if (late) {
+          webSocket.abort();
+          return;
+        }
         webSocket.request(1);
       }
 
