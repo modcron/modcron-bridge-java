@@ -487,10 +487,13 @@ public final class Intake implements AutoCloseable {
 
   private void ackLoop() {
     List<PendingAck> batch = new ArrayList<>();
-    while (!closed) {
+    while (true) {
       try {
-        PendingAck first = acks.poll(200, TimeUnit.MILLISECONDS);
+        PendingAck first = acks.poll(50, TimeUnit.MILLISECONDS);
         if (first == null) {
+          if (closed) {
+            return;
+          }
           continue;
         }
         batch.add(first);
@@ -521,10 +524,18 @@ public final class Intake implements AutoCloseable {
     }
   }
 
+  /**
+   * Stops acknowledging, once what is waiting is on disk. The acknowledging thread is not interrupted: an interrupt
+   * during a write to disk would close the file under it.
+   */
   @Override
   public void close() {
     closed = true;
-    acker.interrupt();
+    try {
+      acker.join(5_000);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
   }
 
   private static final class Context implements BridgeContext {
