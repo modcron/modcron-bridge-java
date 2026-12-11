@@ -26,6 +26,10 @@ public final class ForkedApp {
    *     {@code --forked.events}
    */
   public static void main(String[] args) {
+    // never outlive the test JVM that started it, even if that one is killed and its finally never runs
+    ProcessHandle.current().parent().ifPresent(parent -> {
+      var unused = parent.onExit().thenRun(() -> Runtime.getRuntime().halt(0));
+    });
     ConfigurableApplicationContext context = new SpringApplicationBuilder(TestApp.class).run(args);
     Bridge bridge = context.getBean(Bridge.class);
     Path dir = Path.of(context.getEnvironment().getRequiredProperty("modcron.bridge.data-dir"));
