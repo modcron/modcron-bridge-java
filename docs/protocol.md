@@ -126,8 +126,9 @@ JSON frames have a `"t"` field naming them. Fields not listed are ignored by a r
 - **Answers.** A callee keeps its `answer` until acknowledged. A repeat of a call it has taken is acknowledged
   `repeat` and its unacknowledged `answer` is sent again.
 - **Window.** The sender has at most `windowBytes` (the smaller of the two `hello` values; default 4 MiB) of
-  unacknowledged message bytes in flight, counting each `msg` or `answer` frame's JSON and its attachments. A message
-  larger than the window is sent only when nothing else is in flight.
+  unacknowledged message bytes in flight, counting each `msg` or `answer`'s payload and attachments (a sender may add
+  a fixed allowance per message for the rest of its frame). A message larger than the window is sent only when nothing
+  else is in flight.
 - **Size.** A message (JSON and attachments) larger than the other side's `maxMessageBytes` is not sent; the sender
   reports it as too large. A receiver acknowledges a larger one `too-large`. An app's default is 64 MiB.
 - **Attachments** travel as `B` chunks after their `msg` or `answer`, attachment by attachment, each in order of
