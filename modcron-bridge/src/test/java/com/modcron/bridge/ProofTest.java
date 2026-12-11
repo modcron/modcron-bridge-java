@@ -28,6 +28,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.JsonNode;
 
@@ -257,6 +258,7 @@ class ProofTest {
   }
 
   @Test
+  @Timeout(value = 3, unit = TimeUnit.MINUTES, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
   void bothSidesBackedUpAtOnceKeepTheLinkUp() throws Exception {
     // a wire that holds only two messages each way, and liveness short enough that a stuck link would show
     StandInModcron.Settings settings = settings().timing(new Timing(Duration.ofMillis(500), Duration.ofSeconds(2)));
