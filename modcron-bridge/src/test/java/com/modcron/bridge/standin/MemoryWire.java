@@ -65,7 +65,7 @@ public final class MemoryWire implements Wire {
   public void cut() {
     Pipe pipe = current;
     if (pipe != null) {
-      pipe.cut("cut");
+      pipe.cut("cut", false);
     }
   }
 
@@ -83,15 +83,21 @@ public final class MemoryWire implements Wire {
     volatile Session standInSession;
     private boolean over;
 
-    void cut(String reason) {
+    /** Ends the pipe: abruptly (what is in transit is lost), or gracefully (it arrives first, as a bye does). */
+    void cut(String reason, boolean graceful) {
       synchronized (this) {
         if (over) {
           return;
         }
         over = true;
       }
-      toApp.shut();
-      toStandIn.shut();
+      if (!graceful) {
+        toApp.shut();
+        toStandIn.shut();
+      } else {
+        toApp.closing = true;
+        toStandIn.closing = true;
+      }
       toApp.delivery.execute(() -> {
         if (appSession != null) {
           appSession.linkClosed(reason);
@@ -115,6 +121,7 @@ public final class MemoryWire implements Wire {
       final java.util.concurrent.Semaphore inTransit = new java.util.concurrent.Semaphore(64);
       final boolean towardsApp;
       volatile boolean shut;
+      volatile boolean closing;
 
       End(boolean towardsApp) {
         this.towardsApp = towardsApp;
@@ -127,7 +134,7 @@ public final class MemoryWire implements Wire {
 
       @Override
       public CompletableFuture<Void> send(ByteBuffer message) {
-        if (shut) {
+        if (shut || closing) {
           return CompletableFuture.failedFuture(new IllegalStateException("cut"));
         }
         ByteBuffer copy = ByteBuffer.allocate(message.remaining()).put(message).flip();
@@ -155,7 +162,7 @@ public final class MemoryWire implements Wire {
 
       @Override
       public void close(String reason) {
-        cut(reason);
+        cut(reason, true);
       }
     }
   }
