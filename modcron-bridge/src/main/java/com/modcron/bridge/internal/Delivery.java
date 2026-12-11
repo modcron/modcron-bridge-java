@@ -568,7 +568,10 @@ public final class Delivery implements AutoCloseable {
     callbacks.failed(item.id, item.lane, words);
   }
 
-  /** Gives up messages first sent more than 24 hours ago (checked at most once a minute of the clock). */
+  /**
+   * Gives up messages first sent more than 24 hours ago, waiting or in flight (checked at most once a minute of the
+   * clock). A late acknowledgement of one is ignored.
+   */
   private void sweepOld() {
     Instant now = clock.instant();
     if (Duration.between(lastSweep, now).compareTo(Duration.ofMinutes(1)) < 0) {
@@ -577,7 +580,7 @@ public final class Delivery implements AutoCloseable {
     lastSweep = now;
     List<Item> old = new ArrayList<>();
     for (Item item : items.values()) {
-      if (item.call == null && !item.inFlight) {
+      if (item.call == null) {
         Instant first = outbox.firstSent(item.id);
         if (first != null && Duration.between(first, now).compareTo(GIVE_UP_AFTER) > 0) {
           old.add(item);
@@ -585,7 +588,11 @@ public final class Delivery implements AutoCloseable {
       }
     }
     for (Item item : old) {
-      lanes.get(item.lane).waiting.remove(item.seq);
+      Lane lane = lanes.get(item.lane);
+      lane.waiting.remove(item.seq);
+      if (lane.inFlight.remove(item.seq) != null) {
+        inFlightBytes -= item.bytes;
+      }
       items.remove(item.id);
       outbox.markDone(item.id, "given up");
       scheduler.execute(() -> callbacks.failed(item.id, item.lane,
