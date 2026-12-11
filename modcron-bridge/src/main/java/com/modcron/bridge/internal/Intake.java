@@ -478,6 +478,14 @@ public final class Intake implements AutoCloseable {
       }
       mark = seen.record(msg.id(), clock.instant(), "taken", null);
     } catch (RuntimeException e) {
+      if (entry != null) {
+        // the answer was stored but the mark was not: it goes nowhere, so it must not be sent after a restart
+        try {
+          outbox.markDone(entry.id(), "given up");
+        } catch (RuntimeException alsoFailed) {
+          LOG.log(Level.WARNING, "bridge: cannot drop the answer to " + msg.id(), alsoFailed);
+        }
+      }
       // the handler ran, but its answer or its mark cannot be stored (a full disk, say): say so, so the caller hears
       // it now and nothing sends the message again to run the handler twice
       refuse(session, msg.id(), "the handler ran, but " + (entry == null && msg.call() ? "its answer" : "its mark")
