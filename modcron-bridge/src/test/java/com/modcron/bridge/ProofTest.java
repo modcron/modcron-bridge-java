@@ -40,6 +40,14 @@ class ProofTest {
 
   record Check(int seq) {}
 
+  /** An answer whose getter throws, so it cannot be written as JSON. */
+  record Unwritable(int seq) {
+    @Override
+    public int seq() {
+      throw new IllegalStateException("this value cannot be read");
+    }
+  }
+
   /** A clock the test moves forward. */
   static final class TestClock extends Clock {
     private volatile Instant now = Instant.parse("2026-12-10T12:00:00Z");
@@ -116,6 +124,14 @@ class ProofTest {
     public BridgeAnswer appEchoFile(Check check, BridgeContext context) {
       ReceivedAttachment sent = context.attachments().getFirst();
       return BridgeAnswer.of(new Check(check.seq() + 1), new Attachment("back.bin", sent.contentType(), sent.file()));
+    }
+
+    final java.util.concurrent.atomic.AtomicInteger badAnswers = new java.util.concurrent.atomic.AtomicInteger();
+
+    @BridgeHandler(name = "app-bad-answer", description = "Answers with something that cannot be written")
+    public Unwritable appBadAnswer(Check check) {
+      badAnswers.incrementAndGet();
+      return new Unwritable(check.seq());
     }
 
     @BridgeHandler(name = "app-check", description = "Checks slowly")
@@ -230,6 +246,29 @@ class ProofTest {
     assertThat(answered.answer().payload().get("seq").asInt()).isEqualTo(2);
     assertThat(answered.answer().attachments()).extracting(Frame.AttachmentInfo::name).containsExactly("back.bin");
     assertThat(sha256(answered.files().getFirst())).isEqualTo(sha);
+  }
+
+  @Test
+  void anAnswerThatCannotBeWrittenReachesTheCallerInWordsAndTheHandlerRunsOnce() throws Exception {
+    pairAndStart(settings());
+    var answer = modcron.call("app-bad-answer", new Check(1), Duration.ofSeconds(10));
+    // in words, at once: not "timed out" ten seconds later
+    assertThatThrownBy(() -> answer.get(3, TimeUnit.SECONDS)).hasMessageContaining("cannot be written");
+    modcron.cut();
+    modcron.awaitUp(Duration.ofSeconds(5));
+    Thread.sleep(300);
+    assertThat(appHandlers.badAnswers.get()).as("handler runs").isEqualTo(1);
+    awaitTrue(() -> modcron.waiting() == 0);
+  }
+
+  @Test
+  void aWithdrawOfACallNeverSeenIsAnsweredExpired() throws Exception {
+    pairAndStart(settings());
+    UUID never = UUID.randomUUID();
+    modcron.withdraw(never);
+    awaitTrue(() -> modcron.acksSeen().stream().anyMatch(a -> a.id().equals(never)));
+    assertThat(modcron.acksSeen().stream().filter(a -> a.id().equals(never)).findFirst().orElseThrow().result())
+        .isEqualTo(Frame.Result.EXPIRED);
   }
 
   private static String sha256(Path file) throws Exception {

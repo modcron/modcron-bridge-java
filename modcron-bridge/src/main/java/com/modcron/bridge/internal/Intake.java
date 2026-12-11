@@ -94,6 +94,8 @@ public final class Intake implements AutoCloseable {
   private final long maxMessageBytes;
   private final Map<String, Worker> byName = new HashMap<>();
   private final Map<Session, Inflow> inflows = new ConcurrentHashMap<>();
+  /** The ids whose handler is running now. */
+  private final Set<UUID> inHand = ConcurrentHashMap.newKeySet();
 
   /** What arrives on one session: attachments being received, names held, calls withdrawn. */
   private static final class Inflow {
@@ -393,10 +395,30 @@ public final class Intake implements AutoCloseable {
         }
       }
     }
-    // being handled right now: its acknowledgement (taken) follows when the handler returns
+    if (inHand.contains(id)) {
+      // being handled right now: its acknowledgement (taken) follows when the handler returns
+      return;
+    }
+    Assembly assembly = inflow.assemblies.get(id);
+    if (assembly != null) {
+      return;
+    }
+    // neither queued, nor being handled, nor seen: nothing here will ever hand it on (should a worker be just about to
+    // take it, it finds it in withdrawn and says expired too)
+    send(session, null, new Ack(id, Result.EXPIRED, "withdrawn by the caller; it never reached a handler here"));
   }
 
   private void handle(Work work) {
+    // in hand from before the withdrawn check, so a withdraw never misses it between the two
+    inHand.add(work.msg().id());
+    try {
+      handleInHand(work);
+    } finally {
+      inHand.remove(work.msg().id());
+    }
+  }
+
+  private void handleInHand(Work work) {
     Session session = work.session();
     Frame.Msg msg = work.msg();
     if (session.isClosed()) {
@@ -426,22 +448,47 @@ public final class Intake implements AutoCloseable {
     Declarations.Handler handler = declarations.handler(msg.to());
     Context context = new Context(msg, deadline, attachments(msg, work.files()));
     callbacks.received(msg.id());
+    Declarations.Invoked result;
     try {
-      Declarations.Invoked result = handler.invoke(mapper, msg.payload(), context);
+      result = handler.invoke(mapper, msg.payload(), context);
+    } catch (Declarations.HandlerFailed e) {
+      refuse(session, msg.id(), e.getMessage());
+      return;
+    } catch (RuntimeException e) {
+      // the handler ran, but what it returned cannot be written (a getter that throws, say)
+      refuse(session, msg.id(), "the handler ran, but its answer cannot be written: " + e.getMessage());
+      return;
+    }
+    Outbox.Entry entry = null;
+    SeenIds.Mark mark;
+    try {
       if (msg.call()) {
         Frame.Answer answer = new Frame.Answer(UUID.randomUUID(), msg.id(), result.payload(), null, null, null);
-        Outbox.Entry entry = appendAnswer(answer, result.attachments());
-        SeenIds.Mark mark = seen.record(msg.id(), clock.instant(), "taken", null);
-        callbacks.answerQueued(entry);
-        send(session, mark, new Ack(msg.id(), Result.TAKEN, null));
-      } else {
-        SeenIds.Mark mark = seen.record(msg.id(), clock.instant(), "taken", null);
-        send(session, mark, new Ack(msg.id(), Result.TAKEN, null));
+        entry = appendAnswer(answer, result.attachments());
       }
-    } catch (Declarations.HandlerFailed e) {
-      SeenIds.Mark mark = seen.record(msg.id(), clock.instant(), "refused", e.getMessage());
-      send(session, mark, new Ack(msg.id(), Result.REFUSED, e.getMessage()));
+      mark = seen.record(msg.id(), clock.instant(), "taken", null);
+    } catch (RuntimeException e) {
+      // the handler ran, but its answer or its mark cannot be stored (a full disk, say): say so, so the caller hears
+      // it now and nothing sends the message again to run the handler twice
+      refuse(session, msg.id(), "the handler ran, but " + (entry == null && msg.call() ? "its answer" : "its mark")
+          + " cannot be stored: " + e.getMessage());
+      return;
     }
+    if (entry != null) {
+      callbacks.answerQueued(entry);
+    }
+    send(session, mark, new Ack(msg.id(), Result.TAKEN, null));
+  }
+
+  /** Acknowledges a message refused, recording that when it can (a full disk may not let it). */
+  private void refuse(Session session, UUID id, String words) {
+    SeenIds.Mark mark = null;
+    try {
+      mark = seen.record(id, clock.instant(), "refused", words);
+    } catch (RuntimeException e) {
+      LOG.log(Level.WARNING, "bridge: cannot record " + id + " as refused", e);
+    }
+    send(session, mark, new Ack(id, Result.REFUSED, words));
   }
 
   private Outbox.Entry appendAnswer(Frame.Answer answer, List<com.modcron.bridge.Attachment> attachments) {

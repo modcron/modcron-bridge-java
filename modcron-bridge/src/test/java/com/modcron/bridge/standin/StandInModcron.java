@@ -56,6 +56,7 @@ public final class StandInModcron implements AutoCloseable {
   private final List<String> closeReasons = new CopyOnWriteArrayList<>();
   private final AtomicLong taken = new AtomicLong();
   private volatile Session current;
+  private final List<Frame.Ack> acksSeen = new java.util.concurrent.CopyOnWriteArrayList<>();
   private volatile CompletableFuture<Hello> up = new CompletableFuture<>();
 
   /** How a stand-in is made. */
@@ -285,6 +286,24 @@ public final class StandInModcron implements AutoCloseable {
     return answer.payload();
   }
 
+  /**
+   * Sends a bare withdraw for an id, as Modcron does when a call's time runs out.
+   *
+   * @param id the call's id
+   */
+  public void withdraw(UUID id) {
+    Session session = current;
+    if (session == null) {
+      throw new IllegalStateException("not connected");
+    }
+    session.send(new Frame.Withdraw(id));
+  }
+
+  /** {@return every acknowledgement the app has sent, in order} */
+  public List<Frame.Ack> acksSeen() {
+    return acksSeen;
+  }
+
   /** Drops the connection as a network failure would. */
   public void cut() {
     wire.cut();
@@ -331,7 +350,10 @@ public final class StandInModcron implements AutoCloseable {
     @Override
     public void frame(Session session, Frame frame) {
       switch (frame) {
-        case Frame.Ack ack -> delivery.ack(session, ack);
+        case Frame.Ack ack -> {
+          acksSeen.add(ack);
+          delivery.ack(session, ack);
+        }
         case Frame.Offers offers -> delivery.offers(offers);
         default -> intake.frame(session, frame);
       }
