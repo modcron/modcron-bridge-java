@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.modcron.bridge.protocol.Frame;
+import com.modcron.bridge.protocol.session.Timing;
 import com.modcron.bridge.standin.MemoryWire;
 import com.modcron.bridge.standin.StandInModcron;
 import java.io.InputStream;
@@ -134,6 +135,13 @@ class ProofTest {
       return new Unwritable(check.seq());
     }
 
+    final List<Integer> counted = new CopyOnWriteArrayList<>();
+
+    @BridgeHandler(name = "app-count", description = "Counts what it is sent")
+    public void appCount(Check check) {
+      counted.add(check.seq());
+    }
+
     @BridgeHandler(name = "app-check", description = "Checks slowly")
     public Check appCheck(Check check) throws InterruptedException {
       handedOn.add(check.seq());
@@ -246,6 +254,37 @@ class ProofTest {
     assertThat(answered.answer().payload().get("seq").asInt()).isEqualTo(2);
     assertThat(answered.answer().attachments()).extracting(Frame.AttachmentInfo::name).containsExactly("back.bin");
     assertThat(sha256(answered.files().getFirst())).isEqualTo(sha);
+  }
+
+  @Test
+  void bothSidesBackedUpAtOnceKeepTheLinkUp() throws Exception {
+    // a wire that holds only two messages each way, and liveness short enough that a stuck link would show
+    StandInModcron.Settings settings = settings().timing(new Timing(Duration.ofMillis(500), Duration.ofSeconds(2)));
+    app = appBuilder().timing(settings.timing()).build();
+    String code = app.newPairingCode(URI.create("ws://localhost/modcron-bridge")).text();
+    modcron = new StandInModcron(settings, new MemoryWire(() -> app, 20, 2), flows);
+    modcron.paste(code);
+    modcron.start();
+    modcron.awaitUp(Duration.ofSeconds(5));
+    awaitTrue(() -> app.status().isUp() && !app.status().otherSideTakes().isEmpty());
+    int each = 3_000;
+    Thread fromModcron = Thread.ofPlatform().name("modcron-sends").start(() -> {
+      for (int i = 0; i < each; i++) {
+        modcron.send("app-count", new Check(i));
+      }
+    });
+    for (int i = 0; i < each; i++) {
+      app.send(new Signup(i, "x"));
+    }
+    fromModcron.join();
+    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+    while (System.nanoTime() < end && (flows.signups.size() < each || appHandlers.counted.size() < each)) {
+      Thread.sleep(20);
+    }
+    assertThat(flows.signups).hasSize(each);
+    assertThat(appHandlers.counted).hasSize(each);
+    // both readers kept reading: the link never had to be dropped for silence
+    assertThat(modcron.closeReasons()).as("connections closed").isEmpty();
   }
 
   @Test

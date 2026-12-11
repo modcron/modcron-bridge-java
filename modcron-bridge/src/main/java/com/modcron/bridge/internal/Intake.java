@@ -94,6 +94,10 @@ public final class Intake implements AutoCloseable {
   private final long maxMessageBytes;
   private final Map<String, Worker> byName = new HashMap<>();
   private final Map<Session, Inflow> inflows = new ConcurrentHashMap<>();
+  /** The most acknowledgements that may wait on one session before it is closed as unable to keep up. */
+  static final int MOST_ACKS_WAITING = 10_000;
+  /** Each session's acknowledgements, sent in the order they were made by a thread of the session's own. */
+  private final Map<Session, AckSender> ackSenders = new ConcurrentHashMap<>();
   /** The ids whose handler is running now. */
   private final Set<UUID> inHand = ConcurrentHashMap.newKeySet();
 
@@ -270,6 +274,10 @@ public final class Intake implements AutoCloseable {
    * @param session the session
    */
   public void closed(Session session) {
+    AckSender sender = ackSenders.remove(session);
+    if (sender != null) {
+      sender.stop();
+    }
     Inflow inflow = inflows.remove(session);
     if (inflow != null) {
       for (Assembly assembly : inflow.assemblies.values()) {
@@ -528,19 +536,66 @@ public final class Intake implements AutoCloseable {
    * the next message to its name, so a hard stop can catch at most the message in hand per name with its handler run
    * and its mark not yet on disk (that one is sent again, with the same message id). Workers of several names share a
    * force.
+   *
+   * <p>The acknowledgement itself goes out on a thread of its session's own, never on the caller's: much of it is
+   * sent while a message is being read, and a reader that waits to write cannot read. With both sides' connections
+   * backed up, two readers each waiting on the other would hold the link until the liveness timeout. Each session's
+   * acknowledgements leave in the order they were made (a {@code busy} for one message before the {@code taken} for
+   * the next), at most {@link #MOST_ACKS_WAITING} wait, and a session that cannot take them is closed in words.
    */
-  private static void send(Session session, SeenIds.Mark mark, Ack ack) {
+  private void send(Session session, SeenIds.Mark mark, Ack ack) {
     if (mark != null) {
       mark.force();
     }
-    sendNow(session, ack);
+    if (session.isClosed()) {
+      return;
+    }
+    AckSender sender = ackSenders.computeIfAbsent(session, AckSender::new);
+    if (!sender.queue.offer(ack)) {
+      // never wait here: the caller may be the reader
+      session.close("this side cannot keep up: " + MOST_ACKS_WAITING + " acknowledgements wait to be sent");
+    }
   }
 
-  private static void sendNow(Session session, Ack ack) {
-    try {
-      session.send(ack);
-    } catch (SessionClosed e) {
-      // the other side sends it again; it is answered from the ids seen
+  /** One session's acknowledgements: a bounded first-in first-out queue and the thread that sends it. */
+  private static final class AckSender {
+    final Session session;
+    private volatile boolean stopped;
+    final java.util.concurrent.BlockingQueue<Ack> queue =
+        new java.util.concurrent.ArrayBlockingQueue<>(MOST_ACKS_WAITING);
+
+    AckSender(Session session) {
+      this.session = session;
+      Thread.ofVirtual().name("modcron-bridge-acks").start(this::run);
+    }
+
+    void stop() {
+      stopped = true;
+      queue.clear();
+    }
+
+    private void run() {
+      while (true) {
+        Ack ack;
+        try {
+          ack = queue.poll(1, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+          return;
+        }
+        if (stopped || session.isClosed()) {
+          // also when made just as its session closed: it never waits on a closed session
+          return;
+        }
+        if (ack == null) {
+          continue;
+        }
+        try {
+          session.send(ack);
+        } catch (SessionClosed e) {
+          // the other side sends it again; it is answered from the ids seen
+          return;
+        }
+      }
     }
   }
 
@@ -554,10 +609,17 @@ public final class Intake implements AutoCloseable {
     }
   }
 
-  /** Stops taking messages. */
+  /**
+   * Stops taking messages. The acknowledgement threads end (they are not interrupted: an interrupt during a send ends
+   * the session).
+   */
   @Override
   public void close() {
     inflows.clear();
+    for (AckSender sender : ackSenders.values()) {
+      sender.stop();
+    }
+    ackSenders.clear();
   }
 
   private static final class Context implements BridgeContext {

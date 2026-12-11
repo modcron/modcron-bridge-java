@@ -20,6 +20,7 @@ public final class MemoryWire implements Wire {
   private final Supplier<Bridge> app;
   private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
   private final long reconnectMillis;
+  private final int inTransit;
   private volatile boolean stopped;
   private volatile Pipe current;
   private Function<Link, Session> sessions;
@@ -31,8 +32,20 @@ public final class MemoryWire implements Wire {
    * @param reconnectMillis the wait before connecting again
    */
   public MemoryWire(Supplier<Bridge> app, long reconnectMillis) {
+    this(app, reconnectMillis, 64);
+  }
+
+  /**
+   * Makes a wire that holds fewer messages in transit each way, so it backs up sooner.
+   *
+   * @param app the bridge to connect to, as it is now (it may be restarted)
+   * @param reconnectMillis the wait before connecting again
+   * @param inTransit how many messages each direction holds before a send waits
+   */
+  public MemoryWire(Supplier<Bridge> app, long reconnectMillis, int inTransit) {
     this.app = app;
     this.reconnectMillis = reconnectMillis;
+    this.inTransit = inTransit;
   }
 
   @Override
@@ -191,7 +204,7 @@ public final class MemoryWire implements Wire {
     /** One direction: what this end's owner sends goes to the far session. */
     final class End implements Link {
       final ExecutorService delivery = Executors.newSingleThreadExecutor();
-      final java.util.concurrent.Semaphore inTransit = new java.util.concurrent.Semaphore(64);
+      final java.util.concurrent.Semaphore inTransit = new java.util.concurrent.Semaphore(MemoryWire.this.inTransit);
       final boolean towardsApp;
       volatile boolean shut;
       volatile boolean closing;
