@@ -353,6 +353,26 @@ class ProofTest {
         .noneMatch(r -> r.contains("protocol broken")).noneMatch(r -> r.contains(good.toString()));
   }
 
+  @Test
+  void aMessageWhoseAttachmentIsGoneFailsAloneInWordsAndTheConnectionCarriesOn() throws Exception {
+    pairAndStart(settings());
+    modcron.close();
+    awaitTrue(() -> !app.status().isUp());
+    Path file = dir.resolve("doc.bin");
+    Files.write(file, new byte[50_000]);
+    UUID gone = app.send(new Document("gone"), new Attachment("gone.bin", "application/octet-stream", file));
+    app.send(new Document("fine"), new Attachment("fine.bin", "application/octet-stream", file));
+    // the outbox's copy of the first one's attachment disappears (a disk tidied by hand, say)
+    Files.delete(dir.resolve("app").resolve("outbox").resolve("att").resolve(gone + "-0"));
+    modcron = standIn(settings());
+    modcron.start();
+    awaitTrue(() -> flows.documents.stream().anyMatch(d -> d.startsWith("fine.bin")));
+    assertThat(flows.documents).noneMatch(d -> d.startsWith("gone.bin"));
+    awaitTrue(() -> app.status().counts().failed() == 1);
+    assertThat(modcron.closeReasons()).noneMatch(r -> r.contains("failed while sending"));
+    assertThat(app.status().isUp()).isTrue();
+  }
+
   private static String sha256(Path file) throws Exception {
     return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
   }

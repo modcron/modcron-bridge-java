@@ -508,8 +508,14 @@ public final class Delivery implements AutoCloseable {
         send(on, item);
       } catch (SessionClosed e) {
         // detach puts it back
+      } catch (NotSendable e) {
+        // found before anything of it went out: that message fails, in words, and the connection carries on
+        fail(item, e.getMessage());
       } catch (RuntimeException e) {
+        // part of it may be on the wire: the other side cannot tell where it stops, so the connection ends too; the
+        // message itself fails, in words, rather than being sent again and failing again until its time runs out
         LOG.log(Level.WARNING, "bridge: sending " + item.id + " failed", e);
+        fail(item, "this side failed while sending it: " + e.getMessage());
         on.close("this side failed while sending: " + e.getMessage());
       }
     }
@@ -567,9 +573,22 @@ public final class Delivery implements AutoCloseable {
         return;
       }
     }
-    on.send(frame);
     List<AttachmentInfo> attachments = frame instanceof Frame.Msg m ? m.attachments()
         : ((Frame.Answer) frame).attachments();
+    for (int index = 0; index < attachments.size(); index++) {
+      Path file = item.call != null ? item.call.files.get(index) : outbox.attachmentFile(item.id, index);
+      long size;
+      try {
+        size = Files.size(file);
+      } catch (IOException e) {
+        throw new NotSendable("not sent: its attachment " + attachments.get(index).name() + " is gone");
+      }
+      if (size < attachments.get(index).size()) {
+        throw new NotSendable("not sent: its attachment " + attachments.get(index).name()
+            + " is shorter than when it was attached");
+      }
+    }
+    on.send(frame);
     for (int index = 0; index < attachments.size(); index++) {
       Path file = item.call != null ? item.call.files.get(index) : outbox.attachmentFile(item.id, index);
       sendAttachment(on, item.id, index, file, attachments.get(index).size());
@@ -600,6 +619,30 @@ public final class Delivery implements AutoCloseable {
     }
     items.remove(item.id);
     notifyAll();
+  }
+
+  /** A message that cannot be sent, found before any of it went out. */
+  private static final class NotSendable extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+
+    NotSendable(String words) {
+      super(words);
+    }
+  }
+
+  /** Ends a message that cannot be sent: a call fails at once, an event is given up; both in words. */
+  private void fail(Item item, String words) {
+    Call call = item.call;
+    if (call == null) {
+      giveUp(item, words);
+      return;
+    }
+    synchronized (this) {
+      release(item);
+      calls.remove(item.id);
+    }
+    call.timer.cancel(false);
+    call.answer.completeExceptionally(new BridgeRefused(words));
   }
 
   private void giveUp(Item item, String words) {
