@@ -47,8 +47,9 @@ Calls and answers carry files too: `bridge.call(..., new Attachment("cv.pdf", "a
 `BridgeAnswer.of(value, attachments...)`. A handler finds the files that came with a message in
 `BridgeContext.attachments()`.
 
-A handler that throws sends its words back to the Modcron node's error output. If the app stops inside a handler,
-Modcron sends the message again: `BridgeContext.messageId()` is the same, for a handler that must not run twice.
+A handler that throws sends its words back to the Modcron node's error output. **A handler may see a message again after a
+crash, with the same `BridgeContext` id: make it safe to repeat, or check the id.** (At most the message in hand per
+name: the one whose handler was running, or had just returned before its acknowledgement was on disk.)
 When the outbox is full (10,000 events or 100 MiB by default), `send` throws `BridgeOutboxFull`, in words.
 
 **Pairing.** The starter serves a small pairing page at `/admin/modcron-bridge`: the bridge's state, and a button that

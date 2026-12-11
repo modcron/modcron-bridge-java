@@ -12,8 +12,10 @@ import java.lang.annotation.Target;
  * Its return value is the answer to a Bridge Call; {@code void} for messages that need none. If it throws, its words go
  * back to the node's error output.
  *
- * <p>The message is acknowledged once the handler returns. If the app stops inside a handler, Modcron sends the message
- * again: a handler that must not run twice checks {@link BridgeContext#messageId()}.
+ * <p>The message is acknowledged once the handler returns. A handler may see a message again after a crash, with the
+ * same {@link BridgeContext#messageId()}: make it safe to repeat, or check the id. (A crash during the handler, or just
+ * after it returned and before its acknowledgement was on disk, makes Modcron send that one message again; at most the
+ * message in hand per name.)
  *
  * <pre>{@code
  * @BridgeHandler(name = "create-invite", description = "Makes an invite link for an email address")
