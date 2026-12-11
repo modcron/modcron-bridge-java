@@ -24,7 +24,7 @@ class OutboxTest {
 
   static Frame.Msg event(String to, int n) {
     return new Frame.Msg(UUID.randomUUID(), to, false, null,
-        FrameCodec.mapper().createObjectNode().put("n", n).put("text", "x".repeat(100)), null, 0, "t" + n, null,
+        FrameCodec.mapper().createObjectNode().put("n", n).put("text", "x".repeat(100)), null, null, "t" + n, null,
         null);
   }
 

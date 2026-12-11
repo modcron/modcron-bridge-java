@@ -222,8 +222,20 @@ public final class StandInModcron implements AutoCloseable {
    * @return the message id
    */
   public UUID send(String to, Object payload) {
+    return send(to, payload, null);
+  }
+
+  /**
+   * A Bridge Out with a priority (any number: the app is to refuse one off the scale).
+   *
+   * @param to the name
+   * @param payload the payload
+   * @param priority the priority, or null for none
+   * @return its message id
+   */
+  public UUID send(String to, Object payload, Integer priority) {
     UUID id = UUID.randomUUID();
-    Frame.Msg msg = new Frame.Msg(id, to, false, null, FrameCodec.mapper().valueToTree(payload), null, 0,
+    Frame.Msg msg = new Frame.Msg(id, to, false, null, FrameCodec.mapper().valueToTree(payload), null, priority,
         UUID.randomUUID().toString(), List.of(hop("bridge-out")), null);
     try {
       delivery.add(outbox.append(msg, List.of(), clock.instant()));
@@ -258,7 +270,7 @@ public final class StandInModcron implements AutoCloseable {
   public CompletableFuture<Delivery.Answered> callWithFiles(String to, Object payload, Duration timeout,
       List<Frame.AttachmentInfo> infos, List<Path> files) {
     Frame.Msg msg = new Frame.Msg(UUID.randomUUID(), to, true, timeout.toMillis(),
-        FrameCodec.mapper().valueToTree(payload), null, 0, UUID.randomUUID().toString(), List.of(hop("bridge-call")),
+        FrameCodec.mapper().valueToTree(payload), null, null, UUID.randomUUID().toString(), List.of(hop("bridge-call")),
         infos);
     return delivery.call(msg, files, timeout);
   }

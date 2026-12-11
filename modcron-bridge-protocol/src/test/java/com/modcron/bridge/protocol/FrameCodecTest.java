@@ -89,4 +89,22 @@ class FrameCodecTest {
     byte[] unknown = "J{\"t\":\"dance\"}".getBytes(StandardCharsets.UTF_8);
     assertThatThrownBy(() -> reader.read(unknown)).isInstanceOf(ProtocolViolation.class);
   }
+
+  @Test
+  void priorityIsZeroToNineAndFiveWhenLeftOutAndATagWithoutAValueIsEmpty() {
+    FrameCodec.Reader reader = new FrameCodec.Reader(1000);
+    String base = "J{\"t\":\"msg\",\"id\":\"" + ID + "\",\"to\":\"signup\",\"call\":false,\"payload\":{}";
+    Msg plain = (Msg) reader.read((base + ",\"tags\":{\"vip\":null,\"region\":\"eu\"}}")
+        .getBytes(StandardCharsets.UTF_8));
+    assertThat(plain.priority()).isEqualTo(Frame.DEFAULT_PRIORITY).isEqualTo(5);
+    assertThat(plain.tags()).containsEntry("vip", "").containsEntry("region", "eu");
+    Msg urgent = (Msg) reader.read((base + ",\"priority\":0}").getBytes(StandardCharsets.UTF_8));
+    assertThat(urgent.priority()).isZero();
+    // off the scale still reads (the receiving side refuses that message alone, in words)
+    Msg offScale = (Msg) reader.read((base + ",\"priority\":10}").getBytes(StandardCharsets.UTF_8));
+    assertThat(offScale.priority()).isEqualTo(10);
+    assertThat(Frame.validPriority(offScale.priority())).isFalse();
+    assertThat(Frame.validPriority(0)).isTrue();
+    assertThat(Frame.validPriority(9)).isTrue();
+  }
 }

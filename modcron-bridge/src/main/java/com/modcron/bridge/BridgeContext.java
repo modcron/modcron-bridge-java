@@ -24,10 +24,13 @@ public interface BridgeContext {
   /** {@return the trace id, the same on every side the message passes} */
   String traceId();
 
-  /** {@return the message's tags} */
+  /** {@return the message's tags, as Modcron set them (a tag without a value is {@code ""})} */
   Map<String, String> tags();
 
-  /** {@return the message's priority} */
+  /**
+   * {@return the message's priority: 0 (most urgent) to 9, 5 when none was given} Carried for the handler to use; the
+   * bridge hands messages to a name in order whatever their priority.
+   */
   int priority();
 
   /** {@return where the message has been, origin first} */

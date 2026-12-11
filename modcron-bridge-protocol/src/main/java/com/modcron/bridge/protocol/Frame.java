@@ -164,6 +164,34 @@ public sealed interface Frame {
    */
   record AttachmentInfo(String name, String contentType, long size, String sha256) {}
 
+  /** A message's priority when it does not give one: the middle of Modcron's scale, 0 (most urgent) to 9. */
+  int DEFAULT_PRIORITY = 5;
+
+  /**
+   * Whether a priority is on Modcron's scale.
+   *
+   * @param priority the priority
+   * @return whether it is 0 to 9
+   */
+  static boolean validPriority(int priority) {
+    return priority >= 0 && priority <= 9;
+  }
+
+  /**
+   * Tags as carried: never null, and a tag without a value has the value {@code ""}.
+   *
+   * @param tags the tags as given, or null
+   * @return the tags as carried
+   */
+  static Map<String, String> carriedTags(Map<String, String> tags) {
+    if (tags == null || tags.isEmpty()) {
+      return Map.of();
+    }
+    Map<String, String> carried = new java.util.LinkedHashMap<>();
+    tags.forEach((name, value) -> carried.put(name, value == null ? "" : value));
+    return java.util.Collections.unmodifiableMap(carried);
+  }
+
   /**
    * A message: to a name, sent or called.
    *
@@ -172,16 +200,18 @@ public sealed interface Frame {
    * @param call whether an answer is awaited
    * @param timeoutMs for a call, the time left when it was sent
    * @param payload its JSON payload
-   * @param tags its tags
-   * @param priority its priority (default 0)
+   * @param tags its tags, string to string (a tag without a value is {@code ""})
+   * @param priority its priority, 0 (most urgent) to 9; left out it is {@link #DEFAULT_PRIORITY}. Carried, not acted
+   *     on: order per name is the same whatever the priority. One outside 0–9 still reads, and the receiving side
+   *     refuses that message in words (one bad message must not drop the link)
    * @param traceId its trace id
    * @param history where it has been
    * @param attachments its attachments
    */
   record Msg(UUID id, String to, boolean call, Long timeoutMs, JsonNode payload, Map<String, String> tags,
-      int priority, String traceId, List<Hop> history, List<AttachmentInfo> attachments) implements Frame {
+      Integer priority, String traceId, List<Hop> history, List<AttachmentInfo> attachments) implements Frame {
     /**
-     * Never null collections or payload.
+     * Never null collections, payload or priority.
      *
      * @param id its message id
      * @param to the name it is for
@@ -196,7 +226,8 @@ public sealed interface Frame {
      */
     public Msg {
       payload = payload == null ? NullNode.getInstance() : payload;
-      tags = tags == null ? Map.of() : Map.copyOf(tags);
+      tags = carriedTags(tags);
+      priority = priority == null ? DEFAULT_PRIORITY : priority;
       history = history == null ? List.of() : List.copyOf(history);
       attachments = attachments == null ? List.of() : List.copyOf(attachments);
     }
@@ -270,7 +301,7 @@ public sealed interface Frame {
      */
     public Answer {
       payload = payload == null ? NullNode.getInstance() : payload;
-      tags = tags == null ? Map.of() : Map.copyOf(tags);
+      tags = carriedTags(tags);
       attachments = attachments == null ? List.of() : List.copyOf(attachments);
     }
   }

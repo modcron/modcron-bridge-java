@@ -178,7 +178,7 @@ public final class Bridge implements AutoCloseable {
   public UUID send(Object event, Attachment... attachments) {
     Declarations.Event declared = eventOf(event);
     UUID id = UUID.randomUUID();
-    Frame.Msg msg = new Frame.Msg(id, declared.name(), false, null, mapper.valueToTree(event), null, 0,
+    Frame.Msg msg = new Frame.Msg(id, declared.name(), false, null, mapper.valueToTree(event), null, null,
         UUID.randomUUID().toString(), List.of(hop("event " + declared.name())), null);
     List<Outbox.AttachmentSource> sources = new ArrayList<>();
     for (Attachment attachment : attachments) {
@@ -262,7 +262,7 @@ public final class Bridge implements AutoCloseable {
       files.add(attachment.file());
     }
     Frame.Msg msg = new Frame.Msg(UUID.randomUUID(), to, true, timeout.toMillis(), mapper.valueToTree(request),
-        null, 0, UUID.randomUUID().toString(), List.of(hop("call " + to)), infos);
+        null, null, UUID.randomUUID().toString(), List.of(hop("call " + to)), infos);
     Delivery.Answered answered;
     try {
       answered = delivery.call(msg, files, timeout).get(timeout.toMillis() + 10_000, TimeUnit.MILLISECONDS);
