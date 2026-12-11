@@ -199,7 +199,7 @@ public final class Bridge implements AutoCloseable {
 
   /**
    * Calls a name on the other side and waits for its answer. Attachments on the answer are not kept (a warning says
-   * so); use {@link #callForAnswer} when the answer may carry files.
+   * so); use {@link #callForAnswer} when the answer may carry files. Ordering is as for {@link #callForAnswer}.
    *
    * @param <T> the answer's type
    * @param to the name (a Bridge In with a reply connector, on the Modcron side)
@@ -230,6 +230,9 @@ public final class Bridge implements AutoCloseable {
 
   /**
    * Calls a name on the other side and waits for its answer, with the answer's attachments.
+   *
+   * <p>A call is not part of the order of events: to the same name, events still waiting in the outbox go first,
+   * even ones sent after the call started (the call waits behind them, within its timeout).
    *
    * @param <T> the answer's type
    * @param to the name (a Bridge In with a reply connector, on the Modcron side)
