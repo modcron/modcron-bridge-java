@@ -147,8 +147,8 @@ public final class Bridge implements AutoCloseable {
           }
 
           @Override
-          public void answer(Frame.Answer answer) {
-            delivery.answer(answer);
+          public boolean answer(Frame.Answer answer, List<Path> files) {
+            return delivery.answer(answer, files);
           }
 
           @Override
@@ -197,19 +197,52 @@ public final class Bridge implements AutoCloseable {
   }
 
   /**
-   * Calls a name on the other side and waits for its answer.
+   * Calls a name on the other side and waits for its answer. Attachments on the answer are not kept (a warning says
+   * so); use {@link #callForAnswer} when the answer may carry files.
    *
    * @param <T> the answer's type
    * @param to the name (a Bridge In with a reply connector, on the Modcron side)
    * @param request the request, written as JSON
    * @param timeout how long to wait; a call not acknowledged by then is withdrawn and never handed on
    * @param answerType the answer's type, read from JSON ({@code Void.class} for none)
+   * @param attachments files to send with the call, read while it is sent (they must not change before it returns)
    * @return the answer
    * @throws BridgeOffline if the other side is not connected
    * @throws BridgeRefused if nothing takes the name, or the other side refused or failed, in its words
    * @throws BridgeTimedOut if no answer came in time
    */
-  public <T> T call(String to, Object request, Duration timeout, Class<T> answerType) {
+  public <T> T call(String to, Object request, Duration timeout, Class<T> answerType, Attachment... attachments) {
+    ReceivedAnswer<T> answer = callForAnswer(to, request, timeout, answerType, attachments);
+    if (!answer.attachments().isEmpty()) {
+      LOG.log(Level.WARNING, "bridge: the answer to ''{0}'' carried {1} attachments, not kept: use callForAnswer",
+          new Object[] {to, answer.attachments().size()});
+      for (ReceivedAttachment attachment : answer.attachments()) {
+        try {
+          java.nio.file.Files.deleteIfExists(attachment.file());
+        } catch (java.io.IOException e) {
+          LOG.log(Level.FINE, "deleting an answer's attachment", e);
+        }
+      }
+    }
+    return answer.value();
+  }
+
+  /**
+   * Calls a name on the other side and waits for its answer, with the answer's attachments.
+   *
+   * @param <T> the answer's type
+   * @param to the name (a Bridge In with a reply connector, on the Modcron side)
+   * @param request the request, written as JSON
+   * @param timeout how long to wait; a call not acknowledged by then is withdrawn and never handed on
+   * @param answerType the answer's type, read from JSON ({@code Void.class} for none)
+   * @param attachments files to send with the call, read while it is sent (they must not change before it returns)
+   * @return the answer's value and attachments (the attachments' files are the caller's to move or delete)
+   * @throws BridgeOffline if the other side is not connected
+   * @throws BridgeRefused if nothing takes the name, or the other side refused or failed, in its words
+   * @throws BridgeTimedOut if no answer came in time
+   */
+  public <T> ReceivedAnswer<T> callForAnswer(String to, Object request, Duration timeout, Class<T> answerType,
+      Attachment... attachments) {
     Session session;
     synchronized (stateLock) {
       session = current;
@@ -222,11 +255,17 @@ public final class Bridge implements AutoCloseable {
     if (offers != null && !offers.takes(to)) {
       throw new BridgeRefused(otherSideName() + " has nothing that takes '" + to + "'");
     }
+    List<Frame.AttachmentInfo> infos = new ArrayList<>();
+    List<Path> files = new ArrayList<>();
+    for (Attachment attachment : attachments) {
+      infos.add(describe(attachment));
+      files.add(attachment.file());
+    }
     Frame.Msg msg = new Frame.Msg(UUID.randomUUID(), to, true, timeout.toMillis(), mapper.valueToTree(request),
-        null, 0, UUID.randomUUID().toString(), List.of(hop("call " + to)), null);
-    Frame.Answer answer;
+        null, 0, UUID.randomUUID().toString(), List.of(hop("call " + to)), infos);
+    Delivery.Answered answered;
     try {
-      answer = delivery.call(msg, timeout).get(timeout.toMillis() + 10_000, TimeUnit.MILLISECONDS);
+      answered = delivery.call(msg, files, timeout).get(timeout.toMillis() + 10_000, TimeUnit.MILLISECONDS);
     } catch (ExecutionException e) {
       if (e.getCause() instanceof BridgeException bridgeException) {
         throw bridgeException;
@@ -238,17 +277,43 @@ public final class Bridge implements AutoCloseable {
       Thread.currentThread().interrupt();
       throw new BridgeTimedOut("interrupted while waiting for the answer", false);
     }
+    Frame.Answer answer = answered.answer();
+    List<ReceivedAttachment> received = new ArrayList<>();
+    for (int i = 0; i < answer.attachments().size(); i++) {
+      Frame.AttachmentInfo info = answer.attachments().get(i);
+      received.add(new ReceivedAttachment(info.name(), info.contentType(), info.size(), info.sha256(),
+          answered.files().get(i)));
+    }
     if (answer.error() != null) {
       throw new BridgeRefused(answer.error());
     }
     if (answerType == Void.class || answerType == void.class) {
-      return null;
+      return new ReceivedAnswer<>(null, received);
     }
     try {
-      return mapper.treeToValue(answer.payload(), answerType);
+      return new ReceivedAnswer<>(mapper.treeToValue(answer.payload(), answerType), received);
     } catch (JacksonException e) {
       throw new BridgeRefused("the answer does not fit " + answerType.getSimpleName() + ": "
           + e.getOriginalMessage());
+    }
+  }
+
+  private static Frame.AttachmentInfo describe(Attachment attachment) {
+    try (java.io.InputStream in = java.nio.file.Files.newInputStream(attachment.file())) {
+      java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+      byte[] buffer = new byte[64 * 1024];
+      long size = 0;
+      int n;
+      while ((n = in.read(buffer)) > 0) {
+        digest.update(buffer, 0, n);
+        size += n;
+      }
+      return new Frame.AttachmentInfo(attachment.name(), attachment.contentType(), size,
+          java.util.HexFormat.of().formatHex(digest.digest()));
+    } catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException("cannot read the attachment " + attachment.name(), e);
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
     }
   }
 

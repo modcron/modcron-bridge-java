@@ -1,5 +1,7 @@
 package com.modcron.bridge.internal;
 
+import com.modcron.bridge.Attachment;
+import com.modcron.bridge.BridgeAnswer;
 import com.modcron.bridge.BridgeContext;
 import com.modcron.bridge.BridgeEvent;
 import com.modcron.bridge.BridgeHandler;
@@ -88,10 +90,10 @@ public final class Declarations {
      * @param mapper reads the payload and writes the answer
      * @param payload the message's payload
      * @param context the message's context
-     * @return the answer as JSON (JSON null for none)
+     * @return the answer as JSON (JSON null for none) and its attachments
      * @throws HandlerFailed with the handler's words if it threw, or if the payload does not fit its parameter
      */
-    public JsonNode invoke(JsonMapper mapper, JsonNode payload, BridgeContext context) throws HandlerFailed {
+    public Invoked invoke(JsonMapper mapper, JsonNode payload, BridgeContext context) throws HandlerFailed {
       Object[] args = new Object[method.getParameterCount()];
       if (requestIndex >= 0) {
         try {
@@ -114,9 +116,22 @@ public final class Declarations {
       } catch (IllegalAccessException e) {
         throw new IllegalStateException("cannot call the handler " + method, e);
       }
-      return result == null ? NullNode.getInstance() : mapper.valueToTree(result);
+      List<Attachment> attachments = List.of();
+      if (result instanceof BridgeAnswer answer) {
+        result = answer.value();
+        attachments = answer.attachments();
+      }
+      return new Invoked(result == null ? NullNode.getInstance() : mapper.valueToTree(result), attachments);
     }
   }
+
+  /**
+   * What a handler gave back.
+   *
+   * @param payload the answer as JSON
+   * @param attachments files to attach to the answer
+   */
+  public record Invoked(JsonNode payload, List<Attachment> attachments) {}
 
   /** A handler threw, or its payload did not fit. */
   public static final class HandlerFailed extends Exception {

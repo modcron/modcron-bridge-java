@@ -68,8 +68,10 @@ public final class Intake implements AutoCloseable {
      * An answer to one of this side's calls arrived.
      *
      * @param answer the answer
+     * @param files the files of its attachments, checked
+     * @return whether a caller took it (if not, the intake deletes the files)
      */
-    void answer(Frame.Answer answer);
+    boolean answer(Frame.Answer answer, List<Path> files);
 
     /**
      * A call's answer was put in the outbox.
@@ -331,8 +333,9 @@ public final class Intake implements AutoCloseable {
 
   private void complete(Session session, Inflow inflow, Frame frame, long arrival, List<Path> files) {
     if (frame instanceof Frame.Answer answer) {
-      deleteFiles(files);
-      callbacks.answer(answer);
+      if (!callbacks.answer(answer, files)) {
+        deleteFiles(files);
+      }
       send(session, null, new Ack(answer.id(), Result.TAKEN, null));
       return;
     }
@@ -425,10 +428,10 @@ public final class Intake implements AutoCloseable {
     Context context = new Context(msg, deadline, attachments(msg, work.files()));
     callbacks.received(msg.id());
     try {
-      JsonNode result = handler.invoke(mapper, msg.payload(), context);
+      Declarations.Invoked result = handler.invoke(mapper, msg.payload(), context);
       if (msg.call()) {
-        Frame.Answer answer = new Frame.Answer(UUID.randomUUID(), msg.id(), result, null, null, null);
-        Outbox.Entry entry = appendAnswer(answer);
+        Frame.Answer answer = new Frame.Answer(UUID.randomUUID(), msg.id(), result.payload(), null, null, null);
+        Outbox.Entry entry = appendAnswer(answer, result.attachments());
         SeenIds.Mark mark = seen.record(msg.id(), clock.instant(), "taken", null);
         callbacks.answerQueued(entry);
         send(session, mark, new Ack(msg.id(), Result.TAKEN, null));
@@ -442,9 +445,13 @@ public final class Intake implements AutoCloseable {
     }
   }
 
-  private Outbox.Entry appendAnswer(Frame.Answer answer) {
+  private Outbox.Entry appendAnswer(Frame.Answer answer, List<com.modcron.bridge.Attachment> attachments) {
+    List<Outbox.AttachmentSource> sources = new ArrayList<>();
+    for (com.modcron.bridge.Attachment attachment : attachments) {
+      sources.add(new Outbox.AttachmentSource(attachment.name(), attachment.contentType(), attachment.file()));
+    }
     try {
-      return outbox.append(answer, List.of(), clock.instant());
+      return outbox.append(answer, sources, clock.instant());
     } catch (Outbox.Full e) {
       throw new IllegalStateException("answers are never refused by the outbox", e);
     }

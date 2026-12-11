@@ -137,8 +137,8 @@ public final class StandInModcron implements AutoCloseable {
           }
 
           @Override
-          public void answer(Frame.Answer answer) {
-            delivery.answer(answer);
+          public boolean answer(Frame.Answer answer, List<Path> files) {
+            return delivery.answer(answer, files);
           }
 
           @Override
@@ -242,10 +242,25 @@ public final class StandInModcron implements AutoCloseable {
    * @return completes with the answer (or exceptionally: timed out, refused)
    */
   public CompletableFuture<Frame.Answer> call(String to, Object payload, Duration timeout) {
+    return callWithFiles(to, payload, timeout, List.of(), List.of()).thenApply(Delivery.Answered::answer);
+  }
+
+  /**
+   * A Bridge Call with attachments, answered with the answer's attachment files.
+   *
+   * @param to the name
+   * @param payload the payload
+   * @param timeout the time limit
+   * @param infos the attachments' descriptions (size and sha256 worked out by the test)
+   * @param files their files
+   * @return completes with the answer and its files
+   */
+  public CompletableFuture<Delivery.Answered> callWithFiles(String to, Object payload, Duration timeout,
+      List<Frame.AttachmentInfo> infos, List<Path> files) {
     Frame.Msg msg = new Frame.Msg(UUID.randomUUID(), to, true, timeout.toMillis(),
         FrameCodec.mapper().valueToTree(payload), null, 0, UUID.randomUUID().toString(), List.of(hop("bridge-call")),
-        null);
-    return delivery.call(msg, timeout);
+        infos);
+    return delivery.call(msg, files, timeout);
   }
 
   /**

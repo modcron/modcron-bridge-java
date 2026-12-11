@@ -42,6 +42,11 @@ CreditCheck c = bridge.call("credit-check", request, Duration.ofSeconds(10), Cre
 // throws BridgeOffline, BridgeTimedOut (withdrawn: never handed on late), or BridgeRefused (words from Modcron)
 ```
 
+Calls and answers carry files too: `bridge.call(..., new Attachment("cv.pdf", "application/pdf", path))`;
+`bridge.callForAnswer(...)` returns the answer's value with its attachments; a handler answers with files by returning
+`BridgeAnswer.of(value, attachments...)`. A handler finds the files that came with a message in
+`BridgeContext.attachments()`.
+
 A handler that throws sends its words back to the Modcron node's error output. If the app stops inside a handler,
 Modcron sends the message again: `BridgeContext.messageId()` is the same, for a handler that must not run twice.
 When the outbox is full (10,000 events or 100 MiB by default), `send` throws `BridgeOutboxFull`, in words.

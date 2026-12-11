@@ -14,6 +14,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -119,19 +120,39 @@ public final class Delivery implements AutoCloseable {
     }
   }
 
+  /**
+   * An answer to a call, with the files of its attachments (in the order of its list), checked against their sha256.
+   *
+   * @param answer the answer
+   * @param files its attachments' files: the caller's to move or delete
+   */
+  public record Answered(Frame.Answer answer, List<Path> files) {
+    /**
+     * Copies the list.
+     *
+     * @param answer the answer
+     * @param files its attachments' files
+     */
+    public Answered {
+      files = List.copyOf(files);
+    }
+  }
+
   /** A call waiting for its acknowledgement and answer. */
   static final class Call {
     final Frame.Msg msg;
+    final List<Path> files;
     final long deadlineNanos;
     final Duration timeout;
-    final CompletableFuture<Frame.Answer> answer = new CompletableFuture<>();
+    final CompletableFuture<Answered> answer = new CompletableFuture<>();
     String otherName;
     boolean taken;
     boolean withdrawing;
     ScheduledFuture<?> timer;
 
-    Call(Frame.Msg msg, Duration timeout) {
+    Call(Frame.Msg msg, List<Path> files, Duration timeout) {
       this.msg = msg;
+      this.files = List.copyOf(files);
       this.timeout = timeout;
       this.deadlineNanos = System.nanoTime() + timeout.toNanos();
     }
@@ -179,14 +200,16 @@ public final class Delivery implements AutoCloseable {
   /**
    * Starts a call: it is sent as soon as the window allows, and withdrawn if its time runs out first.
    *
-   * @param msg the call
+   * @param msg the call, its attachment list filled in
+   * @param files the files of its attachments, in the order of its list; read while the call is sent
    * @param timeout how long the caller waits
    * @return completes with the answer, or with {@link BridgeTimedOut} or {@link BridgeRefused}
    */
-  public synchronized CompletableFuture<Frame.Answer> call(Frame.Msg msg, Duration timeout) {
-    Call call = new Call(msg, timeout);
+  public synchronized CompletableFuture<Answered> call(Frame.Msg msg, List<Path> files, Duration timeout) {
+    Call call = new Call(msg, files, timeout);
     call.otherName = otherName();
-    long bytes = FrameCodec.encode(msg).jsonBytes() + ITEM_OVERHEAD_BYTES;
+    long bytes = FrameCodec.encode(msg).jsonBytes() + ITEM_OVERHEAD_BYTES
+        + msg.attachments().stream().mapToLong(AttachmentInfo::size).sum();
     if (bytes > otherMaxMessageBytes) {
       call.answer.completeExceptionally(new BridgeRefused("too large: " + bytes + " bytes; " + call.otherName
           + " takes at most " + otherMaxMessageBytes));
@@ -323,16 +346,19 @@ public final class Delivery implements AutoCloseable {
    * An answer to a call arrived (the caller acknowledges it on its own).
    *
    * @param answer the answer
+   * @param files the files of its attachments
+   * @return whether a caller took it (if not, the files are the intake's to delete)
    */
-  public void answer(Frame.Answer answer) {
+  public boolean answer(Frame.Answer answer, List<Path> files) {
     Call call;
     synchronized (this) {
       call = calls.remove(answer.callId());
     }
-    if (call != null) {
-      call.timer.cancel(false);
-      call.answer.complete(answer);
+    if (call == null) {
+      return false;
     }
+    call.timer.cancel(false);
+    return call.answer.complete(new Answered(answer, files));
   }
 
   /** {@return the other side's name, as far as known} */
@@ -535,21 +561,25 @@ public final class Delivery implements AutoCloseable {
     List<AttachmentInfo> attachments = frame instanceof Frame.Msg m ? m.attachments()
         : ((Frame.Answer) frame).attachments();
     for (int index = 0; index < attachments.size(); index++) {
-      sendAttachment(on, item.id, index);
+      Path file = item.call != null ? item.call.files.get(index) : outbox.attachmentFile(item.id, index);
+      sendAttachment(on, item.id, index, file, attachments.get(index).size());
     }
   }
 
-  private void sendAttachment(Session on, UUID id, int index) {
+  private static void sendAttachment(Session on, UUID id, int index, Path file, long size) {
     byte[] buffer = new byte[FrameCodec.MAX_CHUNK_DATA_BYTES];
-    try (InputStream in = Files.newInputStream(outbox.attachmentFile(id, index))) {
+    try (InputStream in = Files.newInputStream(file)) {
       long offset = 0;
       int n;
-      while ((n = in.readNBytes(buffer, 0, buffer.length)) > 0) {
+      while (offset < size && (n = in.readNBytes(buffer, 0, (int) Math.min(buffer.length, size - offset))) > 0) {
         on.send(new Chunk(id, index, offset, ByteBuffer.wrap(buffer.clone(), 0, n)));
         offset += n;
       }
+      if (offset != size) {
+        throw new IOException("the file is shorter than when it was attached");
+      }
     } catch (IOException e) {
-      throw new UncheckedIOException("cannot read an attachment of " + id + " from the outbox", e);
+      throw new UncheckedIOException("cannot read an attachment of " + id + ": " + e.getMessage(), e);
     }
   }
 

@@ -88,6 +88,15 @@ class ProofTest {
       signups.add(payload);
     }
 
+    @BridgeHandler(name = "echo-file", description = "Answers with the file it was sent, and a receipt")
+    public BridgeAnswer echoFile(Check check, BridgeContext context) throws Exception {
+      ReceivedAttachment sent = context.attachments().getFirst();
+      Path receipt = Files.createTempFile("receipt", ".txt");
+      Files.writeString(receipt, "got " + sent.size() + " bytes for " + check.seq());
+      return BridgeAnswer.of(check, new Attachment("back-" + sent.name(), sent.contentType(), sent.file()),
+          new Attachment("receipt.txt", "text/plain", receipt));
+    }
+
     @BridgeHandler(name = "document", description = "Takes documents")
     public void document(JsonNode payload, BridgeContext context) throws Exception {
       ReceivedAttachment attachment = context.attachments().getFirst();
@@ -99,9 +108,15 @@ class ProofTest {
     }
   }
 
-  /** The app's slow handler. */
+  /** The app's slow handler, and one that answers with files. */
   public static final class AppHandlers {
     final List<Integer> handedOn = new CopyOnWriteArrayList<>();
+
+    @BridgeHandler(name = "app-echo-file", description = "Answers with the file it was sent")
+    public BridgeAnswer appEchoFile(Check check, BridgeContext context) {
+      ReceivedAttachment sent = context.attachments().getFirst();
+      return BridgeAnswer.of(new Check(check.seq() + 1), new Attachment("back.bin", sent.contentType(), sent.file()));
+    }
 
     @BridgeHandler(name = "app-check", description = "Checks slowly")
     public Check appCheck(Check check) throws InterruptedException {
@@ -182,6 +197,43 @@ class ProofTest {
     awaitTrue(() -> !app.status().isUp());
     assertThatThrownBy(() -> app.call("slow-check", new Check(2), Duration.ofSeconds(1), Check.class))
         .isInstanceOf(BridgeOffline.class).hasMessageStartingWith("modcron-1 is offline");
+  }
+
+  @Test
+  void callsAndAnswersCarryAttachmentsBothWays() throws Exception {
+    pairAndStart(settings());
+    Path file = dir.resolve("three.bin");
+    byte[] data = new byte[3 << 20];
+    new Random(3).nextBytes(data);
+    Files.write(file, data);
+    String sha = sha256(file);
+
+    ReceivedAnswer<Check> answer = app.callForAnswer("echo-file", new Check(5), Duration.ofSeconds(20), Check.class,
+        new Attachment("three.bin", "application/octet-stream", file));
+    assertThat(answer.value()).isEqualTo(new Check(5));
+    assertThat(answer.attachments()).extracting(ReceivedAttachment::name)
+        .containsExactly("back-three.bin", "receipt.txt");
+    assertThat(answer.attachments().get(0).size()).isEqualTo(3 << 20);
+    assertThat(sha256(answer.attachments().get(0).file())).isEqualTo(sha).isEqualTo(answer.attachments().get(0)
+        .sha256());
+    assertThat(Files.readString(answer.attachments().get(1).file())).isEqualTo("got 3145728 bytes for 5");
+
+    // a plain call keeps the value and says it did not keep the files
+    Check plain = app.call("echo-file", new Check(6), Duration.ofSeconds(20), Check.class,
+        new Attachment("three.bin", "application/octet-stream", file));
+    assertThat(plain).isEqualTo(new Check(6));
+
+    // the other way: Modcron calls the app with a file, the app answers with it
+    var infos = List.of(new Frame.AttachmentInfo("three.bin", "application/octet-stream", data.length, sha));
+    var answered = modcron.callWithFiles("app-echo-file", new Check(1), Duration.ofSeconds(20), infos, List.of(file))
+        .get(20, TimeUnit.SECONDS);
+    assertThat(answered.answer().payload().get("seq").asInt()).isEqualTo(2);
+    assertThat(answered.answer().attachments()).extracting(Frame.AttachmentInfo::name).containsExactly("back.bin");
+    assertThat(sha256(answered.files().getFirst())).isEqualTo(sha);
+  }
+
+  private static String sha256(Path file) throws Exception {
+    return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
   }
 
   @Test
