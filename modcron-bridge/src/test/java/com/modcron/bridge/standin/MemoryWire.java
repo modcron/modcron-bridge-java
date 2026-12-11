@@ -57,8 +57,13 @@ public final class MemoryWire implements Wire {
     }
     Pipe pipe = new Pipe();
     current = pipe;
-    pipe.appSession = bridge.accept(pipe.toStandIn);
-    pipe.standInSession = sessions.apply(pipe.toApp);
+    try {
+      pipe.appSession = bridge.accept(pipe.toStandIn);
+      pipe.standInSession = sessions.apply(pipe.toApp);
+    } catch (RuntimeException e) {
+      // the app closing while being connected to (it is being restarted): try again
+      pipe.cut("could not connect: " + e.getMessage(), false);
+    }
   }
 
   @Override
@@ -66,6 +71,22 @@ public final class MemoryWire implements Wire {
     Pipe pipe = current;
     if (pipe != null) {
       pipe.cut("cut", false);
+    }
+  }
+
+  /**
+   * Kills the current connection half-open, as a vehicle losing signal does: from now on nothing gets through either
+   * way and sending still seems to work, but only one side is told. The other side finds out from its own liveness
+   * timeout, or from a newer connection replacing this one.
+   *
+   * @param appNotices whether the app is told (then the stand-in, deaf, reconnects only once its own timeout fires)
+   * @param reconnectMillis when the stand-in is told: the wait before it connects again (set it against the app's
+   *     timeout to race it: well before, about the same moment, or after)
+   */
+  public void halfCut(boolean appNotices, long reconnectMillis) {
+    Pipe pipe = current;
+    if (pipe != null) {
+      pipe.halfCut(appNotices, reconnectMillis);
     }
   }
 
@@ -82,6 +103,58 @@ public final class MemoryWire implements Wire {
     volatile Session appSession;
     volatile Session standInSession;
     private boolean over;
+    /** Half-open: everything sent is lost, and only the side told knows. */
+    volatile boolean dead;
+    /** Half-open with the stand-in deaf: it connects again when its own timeout closes the link. */
+    volatile boolean reconnectOnStandInClose;
+
+    void halfCut(boolean appNotices, long reconnectMillis) {
+      synchronized (this) {
+        if (over) {
+          return;
+        }
+        over = true;
+        dead = true;
+        // a stand-in without a session on this pipe has nothing to time out: it connects again as if told
+        reconnectOnStandInClose = appNotices && standInSession != null;
+        if (appNotices && standInSession == null) {
+          appNotices = false;
+          reconnectMillis = MemoryWire.this.reconnectMillis;
+        }
+      }
+      if (appNotices) {
+        toApp.delivery.execute(() -> {
+          if (appSession != null) {
+            appSession.linkClosed("half-open: the app noticed");
+          }
+        });
+      } else {
+        toStandIn.delivery.execute(() -> {
+          if (standInSession != null) {
+            standInSession.linkClosed("half-open: the stand-in noticed");
+          }
+        });
+        if (!stopped) {
+          var unused = scheduler.schedule(MemoryWire.this::connect, reconnectMillis, TimeUnit.MILLISECONDS);
+        }
+      }
+      toApp.delivery.shutdown();
+      toStandIn.delivery.shutdown();
+    }
+
+    /** A session closed its end of the link itself (a bye, or its liveness timeout). */
+    void closedBy(boolean standIn, String reason) {
+      synchronized (this) {
+        if (dead) {
+          if (standIn && reconnectOnStandInClose && !stopped) {
+            reconnectOnStandInClose = false;
+            var unused = scheduler.schedule(MemoryWire.this::connect, reconnectMillis, TimeUnit.MILLISECONDS);
+          }
+          return;
+        }
+      }
+      cut(reason, true);
+    }
 
     /** Ends the pipe: abruptly (what is in transit is lost), or gracefully (it arrives first, as a bye does). */
     void cut(String reason, boolean graceful) {
@@ -134,35 +207,60 @@ public final class MemoryWire implements Wire {
 
       @Override
       public CompletableFuture<Void> send(ByteBuffer message) {
+        if (dead) {
+          return CompletableFuture.completedFuture(null);
+        }
         if (shut || closing) {
           return CompletableFuture.failedFuture(new IllegalStateException("cut"));
         }
         ByteBuffer copy = ByteBuffer.allocate(message.remaining()).put(message).flip();
+        if (inTransit.tryAcquire()) {
+          return enqueue(copy);
+        }
+        // full, as a socket's buffers are: the send completes when the reader makes room, and the sending session's
+        // own timeout decides how long that may take
         CompletableFuture<Void> done = new CompletableFuture<>();
-        try {
-          if (!inTransit.tryAcquire(30, TimeUnit.SECONDS)) {
-            return CompletableFuture.failedFuture(new IllegalStateException("stuck"));
+        Thread.ofVirtual().start(() -> {
+          try {
+            while (!inTransit.tryAcquire(50, TimeUnit.MILLISECONDS)) {
+              if (shut || closing || dead) {
+                done.completeExceptionally(new IllegalStateException("cut"));
+                return;
+              }
+            }
+            try {
+              enqueue(copy).join();
+              done.complete(null);
+            } catch (java.util.concurrent.CompletionException e) {
+              done.completeExceptionally(e.getCause());
+            }
+          } catch (InterruptedException e) {
+            done.completeExceptionally(e);
           }
+        });
+        return done;
+      }
+
+      private CompletableFuture<Void> enqueue(ByteBuffer copy) {
+        try {
           delivery.execute(() -> {
             inTransit.release();
             Session far = towardsApp ? appSession : standInSession;
-            if (!shut && far != null) {
+            if (!shut && !dead && far != null) {
               far.received(copy);
             }
           });
-          done.complete(null);
-        } catch (InterruptedException e) {
-          Thread.currentThread().interrupt();
-          done.completeExceptionally(e);
+          return CompletableFuture.completedFuture(null);
         } catch (java.util.concurrent.RejectedExecutionException e) {
-          done.completeExceptionally(e);
+          inTransit.release();
+          return CompletableFuture.failedFuture(e);
         }
-        return done;
       }
 
       @Override
       public void close(String reason) {
-        cut(reason, true);
+        // the stand-in sends on toApp, so this end closing is the stand-in closing its link
+        closedBy(towardsApp, reason);
       }
     }
   }
