@@ -27,6 +27,8 @@ public final class Connector implements AutoCloseable {
   public static final Duration MAX_BACKOFF = Duration.ofSeconds(60);
   /** The longest an opening (TCP, TLS and the WebSocket upgrade) may take before it is given up and tried again. */
   public static final Duration OPEN_TIMEOUT = Duration.ofSeconds(10);
+  /** The largest WebSocket message this side takes: a Noise message is at most 65,535 bytes. */
+  public static final int MAX_MESSAGE_BYTES = 65_535;
 
   private final URI address;
   private final Function<Link, Session> sessions;
@@ -227,6 +229,16 @@ public final class Connector implements AutoCloseable {
     public CompletionStage<?> onBinary(WebSocket webSocket, ByteBuffer data, boolean last) {
       byte[] bytes = new byte[data.remaining()];
       data.get(bytes);
+      if (partial.size() + bytes.length > MAX_MESSAGE_BYTES) {
+        partial.reset();
+        if (session != null) {
+          session.close("protocol broken: a message over " + MAX_MESSAGE_BYTES + " bytes");
+        } else {
+          webSocket.abort();
+          end("protocol broken: a message over " + MAX_MESSAGE_BYTES + " bytes");
+        }
+        return null;
+      }
       partial.write(bytes, 0, bytes.length);
       if (last) {
         byte[] whole = partial.toByteArray();
