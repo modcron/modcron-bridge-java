@@ -49,4 +49,48 @@
       <scope>test</scope>
     </dependency>
   </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>default-test</id>
+            <configuration>
+              <excludes>
+                <exclude>**/LeanClasspathTest.java</exclude>
+              </excludes>
+            </configuration>
+          </execution>
+          <!-- the starter in an app that has neither health support nor Micrometer: their jars are off the classpath
+               (micrometer-observation and -commons stay: Spring Framework itself depends on them) -->
+          <execution>
+            <id>lean-classpath</id>
+            <goals>
+              <goal>test</goal>
+            </goals>
+            <configuration>
+              <includes>
+                <include>**/LeanClasspathTest.java</include>
+              </includes>
+              <classpathDependencyExcludes>
+                <classpathDependencyExclude>org.springframework.boot:spring-boot-health</classpathDependencyExclude>
+                <classpathDependencyExclude>io.micrometer:micrometer-core</classpathDependencyExclude>
+                <classpathDependencyExclude>io.micrometer:micrometer-jakarta9</classpathDependencyExclude>
+                <classpathDependencyExclude>org.hdrhistogram:HdrHistogram</classpathDependencyExclude>
+                <classpathDependencyExclude>org.springframework.boot:spring-boot-starter-actuator</classpathDependencyExclude>
+                <classpathDependencyExclude>org.springframework.boot:spring-boot-actuator</classpathDependencyExclude>
+                <classpathDependencyExclude>org.springframework.boot:spring-boot-actuator-autoconfigure</classpathDependencyExclude>
+                <classpathDependencyExclude>org.springframework.boot:spring-boot-starter-micrometer-metrics</classpathDependencyExclude>
+                <classpathDependencyExclude>org.springframework.boot:spring-boot-micrometer-metrics</classpathDependencyExclude>
+                <classpathDependencyExclude>org.springframework.boot:spring-boot-micrometer-observation</classpathDependencyExclude>
+              </classpathDependencyExcludes>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
 </project>

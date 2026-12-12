@@ -130,7 +130,9 @@ protocol module):
 - a 16 MiB attachment; a slow receiver holding the sender back within the window;
 - 5,000 events through a day offline (the clock sped up), a full outbox refused in words, and a message given up 24
   hours after it was first sent;
-- version mismatch refused in words both ways; an unpaired key refused.
+- version mismatch refused in words both ways; an unpaired key refused;
+- the starter in an app with neither Spring Boot's health support nor Micrometer on its classpath (both are optional):
+  it starts, pairs and sends.
 
 `mvn verify -Pexplore -Dexplore.runs=10` runs the 100,000-message proof with fresh seeds and only reports.
 
