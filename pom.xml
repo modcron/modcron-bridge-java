@@ -6,7 +6,7 @@
 
   <groupId>com.modcron</groupId>
   <artifactId>modcron-bridge-parent</artifactId>
-  <version>0.1.0-SNAPSHOT</version>
+  <version>0.1.0</version>
   <packaging>pom</packaging>
   <name>Modcron Bridge for Java</name>
   <description>Joins a Java app to a Modcron server by one paired, encrypted, reliable connection.</description>

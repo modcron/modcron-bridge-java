@@ -1,6 +1,6 @@
 # Modcron Bridge for Java
 
-**Work in progress: not released yet.** How far it has been tried:
+**First release (0.1.0): still work in progress.** How far it has been tried:
 
 - **Server to server:** the protocol module is proven between two real Modcron servers, through Modcron's Bridge
   plugin, which is built on it.
@@ -20,7 +20,17 @@ server by one paired, encrypted, reliable connection: a **bridge**.
 
 ## In a Spring Boot app
 
-Add `com.modcron:modcron-bridge-spring-boot-starter` (from `https://repo.luumo.ai/releases`) and three settings:
+Add the starter (from `https://repo.luumo.ai/releases`):
+
+```xml
+<dependency>
+  <groupId>com.modcron</groupId>
+  <artifactId>modcron-bridge-spring-boot-starter</artifactId>
+  <version>0.1.0</version>
+</dependency>
+```
+
+and three settings:
 
 ```yaml
 modcron.bridge:
