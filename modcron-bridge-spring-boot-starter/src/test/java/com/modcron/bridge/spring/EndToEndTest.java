@@ -215,9 +215,18 @@ class EndToEndTest {
     boolean modcronRestarted = false;
     int cuts = 0;
     long started = System.nanoTime();
+    // cuts follow the progress, not the clock, so a fast run is cut as often as a slow one
+    long cutEvery = total / 40;
+    long nextCut = cutEvery;
+    long lastChange = 0;
     while (threads.stream().anyMatch(Thread::isAlive)) {
-      Thread.sleep(100 + random.nextInt(400));
+      Thread.sleep(5);
       long done = progress.get();
+      if (done < nextCut || System.nanoTime() - lastChange < TimeUnit.MILLISECONDS.toNanos(50 + random.nextInt(100))) {
+        continue;
+      }
+      nextCut = done + cutEvery;
+      lastChange = System.nanoTime();
       if (!appRestarted && done > total * 3 / 10) {
         appLock.writeLock().lock();
         try {
