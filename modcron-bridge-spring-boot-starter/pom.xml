@@ -33,12 +33,6 @@
     </dependency>
 
     <dependency>
-      <groupId>com.modcron</groupId>
-      <artifactId>modcron-bridge</artifactId>
-      <type>test-jar</type>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>
       <scope>test</scope>
@@ -49,6 +43,24 @@
       <scope>test</scope>
     </dependency>
   </dependencies>
+
+  <profiles>
+    <!-- the stand-in Modcron for the tests; a publish build (-Dpublish) skips the tests and does not need it -->
+    <profile>
+      <id>stand-in-jar</id>
+      <activation>
+        <property><name>!publish</name></property>
+      </activation>
+      <dependencies>
+        <dependency>
+          <groupId>com.modcron</groupId>
+          <artifactId>modcron-bridge</artifactId>
+          <type>test-jar</type>
+          <scope>test</scope>
+        </dependency>
+      </dependencies>
+    </profile>
+  </profiles>
 
   <build>
     <plugins>

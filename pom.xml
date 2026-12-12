@@ -46,6 +46,16 @@
         <surefire.groups>explore</surefire.groups>
       </properties>
     </profile>
+    <!-- mvn -Dpublish deploy: the published artefacts only (no tests, so no stand-in test jar) -->
+    <profile>
+      <id>publish</id>
+      <activation>
+        <property><name>publish</name></property>
+      </activation>
+      <properties>
+        <maven.test.skip>true</maven.test.skip>
+      </properties>
+    </profile>
   </profiles>
 
   <dependencyManagement>
@@ -223,6 +233,11 @@
               </configuration>
             </execution>
           </executions>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-deploy-plugin</artifactId>
+          <version>3.2.0</version>
         </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
