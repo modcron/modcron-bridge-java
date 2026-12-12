@@ -222,7 +222,8 @@ class EndToEndTest {
     while (threads.stream().anyMatch(Thread::isAlive)) {
       Thread.sleep(5);
       long done = progress.get();
-      if (done < nextCut || System.nanoTime() - lastChange < TimeUnit.MILLISECONDS.toNanos(50 + random.nextInt(100))) {
+      long gap = TimeUnit.MILLISECONDS.toNanos(5 + random.nextInt(10));
+      if (done < nextCut || System.nanoTime() - lastChange < gap) {
         continue;
       }
       nextCut = done + cutEvery;
