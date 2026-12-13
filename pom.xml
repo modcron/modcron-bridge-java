@@ -123,7 +123,7 @@
       <resource><directory>src/main/resources</directory></resource>
       <!-- the licence and notice travel in every jar -->
       <resource>
-        <directory>${project.basedir}/..</directory>
+        <directory>${maven.multiModuleProjectDirectory}</directory>
         <targetPath>META-INF</targetPath>
         <includes>
           <include>LICENSE</include>
@@ -135,7 +135,7 @@
       <testResource><directory>src/test/resources</directory></testResource>
       <!-- and in the test jar (the stand-in) -->
       <testResource>
-        <directory>${project.basedir}/..</directory>
+        <directory>${maven.multiModuleProjectDirectory}</directory>
         <targetPath>META-INF</targetPath>
         <includes>
           <include>LICENSE</include>
@@ -223,7 +223,7 @@
                 <outputDirectory>${project.build.directory}/reports/apidocs/META-INF</outputDirectory>
                 <resources>
                   <resource>
-                    <directory>${project.basedir}/..</directory>
+                    <directory>${maven.multiModuleProjectDirectory}</directory>
                     <includes>
                       <include>LICENSE</include>
                       <include>NOTICE</include>
