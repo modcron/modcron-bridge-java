@@ -300,7 +300,9 @@ public final class Bridge implements AutoCloseable {
       return new ReceivedAnswer<>(null, received);
     }
     try {
-      return new ReceivedAnswer<>(mapper.treeToValue(answer.payload(), answerType), received);
+      // Not treeToValue: its signature changed in Jackson 3.1 (and the old one is deprecated), so code compiled
+      // against 3.1 fails on 3.0. readValue(JsonNode) is the same in both.
+      return new ReceivedAnswer<>(mapper.readerFor(answerType).readValue(answer.payload()), received);
     } catch (JacksonException e) {
       throw new BridgeRefused("the answer does not fit " + answerType.getSimpleName() + ": "
           + e.getOriginalMessage());

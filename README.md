@@ -30,6 +30,8 @@ Add the starter (from `https://repo.luumo.ai/releases`):
 </dependency>
 ```
 
+Supported: Spring Boot 4.0 or later; Jackson 3.0 or later (Java 21 or newer).
+
 and three settings:
 
 ```yaml
@@ -123,6 +125,14 @@ in [GLOSSARY.md](GLOSSARY.md).
 ## Build and proof
 
 Needs Java 21 or newer and Maven: `mvn verify`. Error Prone and javadoc run at zero warnings.
+
+The tests also run against the oldest supported versions (Spring Boot 4.0.0, Jackson 3.0.0). The classes stay the ones
+built with the newest versions, so a call that exists only in a newer Jackson fails there:
+
+```
+mvn clean test-compile
+mvn -Poldest-supported test
+```
 
 The tests are the proof, with fixed seeds, against a stand-in Modcron in test scope (a connecting side built on the
 protocol module):
