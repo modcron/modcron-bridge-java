@@ -394,8 +394,11 @@ does not make it sooner. (Tried several times each way.)
    taken once: leaving it set does no harm at the next start.
 
 To end a pairing: the node action **Unpair** in Modcron (`c -X POST -d '{}' $API/nodes/<bridge-node-id>/actions/unpair`),
-or a new code on either side. After Modcron unpairs, the app shows `DOWN` with the reason "This side is not paired with
-'<modcron name>' (or with this one): pair again with a new code."
+or a new code on either side. When Modcron unpairs while connected, it tells the app: the app shows `UNPAIRED` with the
+reason "'<modcron name>' unpaired this app: make a new pairing code to pair again" (and how many events wait), and keeps
+its outbox for the next pairing. That needs a Bridge plugin that says so; with an older one, or when Modcron unpaired
+while the app was away, the app stays `DOWN` with the reason "the other side does not recognise this pairing; if it was
+unpaired there, make a new pairing code".
 
 ### 4.6 A minimal set of flows
 
