@@ -133,7 +133,7 @@ JSON frames have a `"t"` field naming them. Fields not listed are ignored by a r
   reports it as too large. A receiver acknowledges a larger one `too-large`. An app's default is 64 MiB.
 - **JSON part.** The JSON of one frame is at most 16 MiB (16,777,216 bytes), counted as the bytes received; larger
   data goes in attachments. This is a fixed rule, not announced: a sender refuses a larger frame itself, in words, and
-  a receiver that gets one ends the connection with `bye` "JSON part over 16 MiB" (only a peer breaking the rule sends
+  a receiver that gets one ends the connection with `bye` "JSON part over 16 MB" (only a peer breaking the rule sends
   one). A side's `maxMessageBytes` is usually lower and applies first.
 - **Attachments** travel as `B` chunks after their `msg` or `answer`, attachment by attachment, each in order of
   offset. Chunks of one message are not interleaved with another `msg` or `answer`; other frames may come between

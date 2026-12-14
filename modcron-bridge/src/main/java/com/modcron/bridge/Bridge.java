@@ -12,6 +12,7 @@ import com.modcron.bridge.protocol.Frame.Hello;
 import com.modcron.bridge.protocol.Frame.Hop;
 import com.modcron.bridge.protocol.Frame.Kind;
 import com.modcron.bridge.protocol.FrameCodec;
+import com.modcron.bridge.protocol.Sizes;
 import com.modcron.bridge.protocol.pairing.PairingCode;
 import com.modcron.bridge.protocol.session.Link;
 import com.modcron.bridge.protocol.session.Session;
@@ -321,8 +322,8 @@ public final class Bridge implements AutoCloseable {
       throw new java.io.UncheckedIOException("cannot read the attachment " + attachment.name(), e);
     }
     if (size > Frame.AttachmentInfo.MAX_SIZE) {
-      throw new IllegalArgumentException("the attachment " + attachment.name() + " is " + size
-          + " bytes; an attachment is at most " + Frame.AttachmentInfo.MAX_SIZE + " (4 GiB less one byte)");
+      throw new IllegalArgumentException("the attachment " + attachment.name() + " is " + Sizes.exact(size)
+          + "; an attachment is at most 4 GB less one byte (" + Sizes.exact(Frame.AttachmentInfo.MAX_SIZE) + ")");
     }
   }
 
@@ -338,8 +339,8 @@ public final class Bridge implements AutoCloseable {
       }
       if (size > Frame.AttachmentInfo.MAX_SIZE) {
         // grown past the limit since it was checked: refused here, where its size is measured
-        throw new IllegalArgumentException("the attachment " + attachment.name() + " is " + size
-            + " bytes; an attachment is at most " + Frame.AttachmentInfo.MAX_SIZE + " (4 GiB less one byte)");
+        throw new IllegalArgumentException("the attachment " + attachment.name() + " is " + Sizes.exact(size)
+            + "; an attachment is at most 4 GB less one byte (" + Sizes.exact(Frame.AttachmentInfo.MAX_SIZE) + ")");
       }
       return new Frame.AttachmentInfo(attachment.name(), attachment.contentType(), size,
           java.util.HexFormat.of().formatHex(digest.digest()));

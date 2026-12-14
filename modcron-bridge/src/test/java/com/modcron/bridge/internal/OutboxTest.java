@@ -86,6 +86,20 @@ class OutboxTest {
   }
 
   @Test
+  void anOutboxFullByBytesSaysHowFullInMegabytes() throws Exception {
+    try (Outbox outbox = Outbox.open(dir, 1000, 3 << 20, 1 << 20)) {
+      outbox.append(large(), List.of(), NOW);
+      assertThatThrownBy(() -> outbox.append(large(), List.of(), NOW))
+          .isInstanceOf(Outbox.Full.class).hasMessage("outbox full: 1.5 MB waiting, 3 MB at most");
+    }
+  }
+
+  private static Frame.Msg large() {
+    return new Frame.Msg(UUID.randomUUID(), "a", false, null,
+        FrameCodec.mapper().createObjectNode().put("text", "x".repeat(3 << 19)), null, null, null, null, null);
+  }
+
+  @Test
   void oldSegmentsAreDeletedOrCompactedAndOrderAndFirstSentSurvive() throws Exception {
     Frame.Msg stuck = event("nobody-takes-this", 0);
     try (Outbox outbox = Outbox.open(dir, 100_000, 1L << 30, 16 * 1024)) {

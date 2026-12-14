@@ -10,6 +10,7 @@ import com.modcron.bridge.protocol.Frame.Hop;
 import com.modcron.bridge.protocol.Frame.Result;
 import com.modcron.bridge.protocol.FrameCodec;
 import com.modcron.bridge.protocol.ProtocolViolation;
+import com.modcron.bridge.protocol.Sizes;
 import com.modcron.bridge.protocol.session.Session;
 import com.modcron.bridge.protocol.session.SessionClosed;
 import java.io.IOException;
@@ -298,8 +299,9 @@ public final class Intake implements AutoCloseable {
     for (AttachmentInfo info : infos) {
       if (info.size() < 0 || info.size() > AttachmentInfo.MAX_SIZE) {
         inflow.skipping.add(id);
-        send(session, null, new Ack(id, Result.REFUSED, "the attachment " + info.name() + " is " + info.size()
-            + " bytes; an attachment is at most " + AttachmentInfo.MAX_SIZE));
+        send(session, null, new Ack(id, Result.REFUSED, "the attachment " + info.name() + " is "
+            + Sizes.exact(info.size()) + "; an attachment is at most 4 GB less one byte ("
+            + Sizes.exact(AttachmentInfo.MAX_SIZE) + ")"));
         return;
       }
     }
@@ -314,8 +316,8 @@ public final class Intake implements AutoCloseable {
     long size = json + infos.stream().mapToLong(AttachmentInfo::size).sum();
     if (size > maxMessageBytes) {
       inflow.skipping.add(id);
-      send(session, null, new Ack(id, Result.TOO_LARGE, "too large: " + size + " bytes; this side takes at most "
-          + maxMessageBytes));
+      send(session, null, new Ack(id, Result.TOO_LARGE, "too large: " + Sizes.exact(size) + " ("
+          + Sizes.inWords(size) + "); this side takes at most " + Sizes.limit(maxMessageBytes)));
       return;
     }
     if (infos.isEmpty()) {

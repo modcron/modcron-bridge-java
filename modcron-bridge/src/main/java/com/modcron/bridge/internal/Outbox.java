@@ -3,6 +3,7 @@ package com.modcron.bridge.internal;
 import com.modcron.bridge.protocol.Frame;
 import com.modcron.bridge.protocol.Frame.AttachmentInfo;
 import com.modcron.bridge.protocol.FrameCodec;
+import com.modcron.bridge.protocol.Sizes;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -241,7 +242,8 @@ public final class Outbox implements AutoCloseable {
         }
         if (liveBytes + bytes > maxBytes) {
           deleteAttachments(id, infos.size());
-          throw new Full("outbox full: " + mib(liveBytes) + " MiB waiting, " + mib(maxBytes) + " MiB at most");
+          throw new Full("outbox full: " + Sizes.inWords(liveBytes) + " waiting, " + Sizes.limit(maxBytes)
+              + " at most");
         }
       }
       entry = new Entry(id, nextSeq++, now, header, bytes);
@@ -488,8 +490,8 @@ public final class Outbox implements AutoCloseable {
         if (size > AttachmentInfo.MAX_SIZE) {
           // grown past the limit since it was checked: refused here, where its size is measured
           deleteAttachments(id, i + 1);
-          throw new IllegalArgumentException("the attachment " + source.name() + " is " + size
-              + " bytes; an attachment is at most " + AttachmentInfo.MAX_SIZE + " (4 GiB less one byte)");
+          throw new IllegalArgumentException("the attachment " + source.name() + " is " + Sizes.exact(size)
+              + "; an attachment is at most 4 GB less one byte (" + Sizes.exact(AttachmentInfo.MAX_SIZE) + ")");
         }
         infos.add(new AttachmentInfo(source.name(), source.contentType(), size,
             HexFormat.of().formatHex(digest.digest())));
@@ -577,10 +579,6 @@ public final class Outbox implements AutoCloseable {
       case Frame.Answer a -> new Frame.Answer(a.id(), a.callId(), payload, a.tags(), a.attachments(), a.error());
       default -> throw new IllegalArgumentException("only msg and answer frames go in the outbox");
     };
-  }
-
-  private static String mib(long bytes) {
-    return String.valueOf(bytes / (1024 * 1024));
   }
 
   /**

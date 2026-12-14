@@ -7,6 +7,7 @@ import com.modcron.bridge.protocol.Frame;
 import com.modcron.bridge.protocol.Frame.Ack;
 import com.modcron.bridge.protocol.Frame.AttachmentInfo;
 import com.modcron.bridge.protocol.FrameCodec;
+import com.modcron.bridge.protocol.Sizes;
 import com.modcron.bridge.protocol.session.Session;
 import com.modcron.bridge.protocol.session.SessionClosed;
 import java.io.IOException;
@@ -211,8 +212,8 @@ public final class Delivery implements AutoCloseable {
     long bytes = FrameCodec.encode(msg).jsonBytes() + ITEM_OVERHEAD_BYTES
         + msg.attachments().stream().mapToLong(AttachmentInfo::size).sum();
     if (bytes > otherMaxMessageBytes) {
-      call.answer.completeExceptionally(new BridgeRefused("too large: " + bytes + " bytes; " + call.otherName
-          + " takes at most " + otherMaxMessageBytes));
+      call.answer.completeExceptionally(new BridgeRefused("too large: " + Sizes.exact(bytes) + " ("
+          + Sizes.inWords(bytes) + "); " + call.otherName + " takes at most " + Sizes.limit(otherMaxMessageBytes)));
       return call.answer;
     }
     Item item = new Item(msg.id(), callSeq++, msg.to(), bytes, call);
@@ -568,8 +569,9 @@ public final class Delivery implements AutoCloseable {
       }
       outbox.markSent(item.id, clock.instant());
       if (item.bytes - ITEM_OVERHEAD_BYTES > otherMaxMessageBytes) {
-        giveUp(item, "too large: " + (item.bytes - ITEM_OVERHEAD_BYTES) + " bytes; " + otherName()
-            + " takes at most " + otherMaxMessageBytes);
+        long size = item.bytes - ITEM_OVERHEAD_BYTES;
+        giveUp(item, "too large: " + Sizes.exact(size) + " (" + Sizes.inWords(size) + "); " + otherName()
+            + " takes at most " + Sizes.limit(otherMaxMessageBytes));
         return;
       }
     }

@@ -53,7 +53,8 @@ public final class FrameCodec {
   public static void requireJsonWithinLimit(Frame frame, String what) {
     long bytes = jsonBytes(frame);
     if (bytes > MAX_JSON_BYTES) {
-      throw new IllegalArgumentException(what + " is " + bytes + " bytes of JSON; the JSON part is at most 16 MiB: "
+      throw new IllegalArgumentException(what + " is " + Sizes.exact(bytes) + " of JSON (" + Sizes.inWords(bytes)
+          + "); the JSON part is at most " + Sizes.limit(MAX_JSON_BYTES) + ": "
           + "put large data in an attachment");
     }
   }
@@ -206,7 +207,7 @@ public final class FrameCodec {
         pending = new ByteArrayOutputStream();
       }
       if (pending.size() + plaintext.length - 1 > maxJsonBytes) {
-        throw new ProtocolViolation(maxJsonBytes == MAX_JSON_BYTES ? "JSON part over 16 MiB"
+        throw new ProtocolViolation(maxJsonBytes == MAX_JSON_BYTES ? "JSON part over 16 MB"
             : "a JSON frame longer than " + maxJsonBytes + " bytes");
       }
       pending.write(plaintext, 1, plaintext.length - 1);

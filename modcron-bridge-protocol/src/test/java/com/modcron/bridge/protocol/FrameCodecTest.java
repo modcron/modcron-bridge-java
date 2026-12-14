@@ -125,12 +125,14 @@ class FrameCodecTest {
     FrameCodec.Encoded over = FrameCodec.encode(overMsg);
     assertThat(FrameCodec.jsonBytes(overMsg)).isEqualTo(over.jsonBytes());
     assertThatThrownBy(() -> FrameCodec.requireJsonWithinLimit(overMsg, "the event"))
-        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("at most 16 MiB");
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("the event is " + Sizes.exact(over.jsonBytes())
+            + " of JSON (16 MB); the JSON part is at most 16 MB: put large data in an attachment");
     FrameCodec.Reader receiving = new FrameCodec.Reader(FrameCodec.MAX_JSON_BYTES);
     assertThatThrownBy(() -> {
       for (byte[] part : over.parts()) {
         receiving.read(part);
       }
-    }).isInstanceOf(ProtocolViolation.class).hasMessage("JSON part over 16 MiB");
+    }).isInstanceOf(ProtocolViolation.class).hasMessage("JSON part over 16 MB");
   }
 }

@@ -414,14 +414,18 @@ class ProofTest {
     app = appBuilder().build();
     Path huge = dir.resolve("huge.bin");
     try (java.io.RandomAccessFile file = new java.io.RandomAccessFile(huge.toFile(), "rw")) {
-      file.setLength(Frame.AttachmentInfo.MAX_SIZE + 1); // sparse: no 4 GiB written
+      file.setLength(Frame.AttachmentInfo.MAX_SIZE + 1); // sparse: no 4 GB written
     }
     try {
       assertThatThrownBy(() -> app.send(new Document("huge"), new Attachment("huge.bin", "application/octet-stream",
-          huge))).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("at most 4294967295");
+          huge))).isInstanceOf(IllegalArgumentException.class)
+          .hasMessage("the attachment huge.bin is 4,294,967,296 bytes; an attachment is at most 4 GB less one byte "
+          + "(4,294,967,295 bytes)");
       assertThatThrownBy(() -> app.call("echo-file", new Check(1), Duration.ofSeconds(1), Check.class,
           new Attachment("huge.bin", "application/octet-stream", huge)))
-          .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("at most 4294967295");
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessageContaining("an attachment is at most 4 GB less one byte "
+          + "(4,294,967,295 bytes)");
       assertThat(app.status().counts().waiting()).isZero();
     } finally {
       Files.delete(huge);
@@ -429,11 +433,22 @@ class ProofTest {
   }
 
   @Test
+  void aCallLargerThanTheOtherSideTakesIsRefusedInWordsWithItsSizeInMegabytes() throws Exception {
+    pairAndStart(settings().maxMessage(1L << 20));
+    Path file = dir.resolve("big.bin");
+    Files.write(file, new byte[2 << 20]);
+    assertThatThrownBy(() -> app.call("echo-file", new Check(1), Duration.ofSeconds(5), Check.class,
+        new Attachment("big.bin", "application/octet-stream", file)))
+        .isInstanceOf(BridgeRefused.class)
+        .hasMessageMatching("too large: 2,09\\d,\\d{3} bytes \\(2.0 MB\\); modcron-1 takes at most 1 MB");
+  }
+
+  @Test
   void anEventWhoseJsonIsOver16MibIsRefusedInWordsBeforeItIsSent() throws Exception {
     app = appBuilder().build();
     String huge = "x".repeat(16 << 20);
     assertThatThrownBy(() -> app.send(new Signup(1, huge))).isInstanceOf(IllegalArgumentException.class)
-        .hasMessageContaining("the JSON part is at most 16 MiB");
+        .hasMessageContaining("the JSON part is at most 16 MB");
     assertThat(app.status().counts().waiting()).isZero();
   }
 

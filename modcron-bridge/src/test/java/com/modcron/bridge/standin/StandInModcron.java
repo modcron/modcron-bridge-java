@@ -73,6 +73,11 @@ public final class StandInModcron implements AutoCloseable {
       return new Settings(name, dataDir, clock, timing, bytes, maxMessageBytes, firstBusyWait, protocolVersion);
     }
 
+    /** {@return these settings with another largest message} */
+    public Settings maxMessage(long bytes) {
+      return new Settings(name, dataDir, clock, timing, windowBytes, bytes, firstBusyWait, protocolVersion);
+    }
+
     /** {@return these settings with another clock} */
     public Settings clock(Clock newClock) {
       return new Settings(name, dataDir, newClock, timing, windowBytes, maxMessageBytes, firstBusyWait,
