@@ -23,97 +23,210 @@ Your app only listens (one WebSocket path on its own port). Modcron always dials
 
 ## 2. Add the starter to your app
 
-The library is in Modcron's Maven repository, `https://repo.luumo.ai/releases`. It needs Java 21 or newer and Spring
-Boot 4.
+**Versions:** Java 21 or newer, and **Spring Boot 4.1 or later**. It was tried with Spring Boot 4.1.3 and 4.2.0. On
+Spring Boot 4.0.x (Jackson 3.0.x) the starter 0.1.0 fails at runtime with `NoSuchMethodError:
+JsonMapper.treeToValue(JsonNode, Class)`.
+
+The library is in Modcron's Maven repository, `https://repo.luumo.ai/releases`, which needs no login. A complete
+`pom.xml`:
 
 ```xml
-<repositories>
-  <repository>
-    <id>modcron</id>
-    <url>https://repo.luumo.ai/releases</url>
-    <snapshots><enabled>false</enabled></snapshots>
-  </repository>
-</repositories>
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>4.2.0</version>
+    <relativePath/>
+  </parent>
+  <groupId>com.example</groupId>
+  <artifactId>shop</artifactId>
+  <version>1.0.0</version>
+  <properties>
+    <java.version>21</java.version>
+  </properties>
 
-<dependency>
-  <groupId>com.modcron</groupId>
-  <artifactId>modcron-bridge-spring-boot-starter</artifactId>
-  <version>0.1.0</version>
-</dependency>
+  <repositories>
+    <repository>
+      <id>modcron</id>
+      <url>https://repo.luumo.ai/releases</url>
+      <snapshots><enabled>false</enabled></snapshots>
+    </repository>
+  </repositories>
+
+  <dependencies>
+    <dependency>
+      <groupId>com.modcron</groupId>
+      <artifactId>modcron-bridge-spring-boot-starter</artifactId>
+      <version>0.1.0</version>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-maven-plugin</artifactId>
+      </plugin>
+    </plugins>
+  </build>
+</project>
 ```
 
-Your app needs a web server, for example `spring-boot-starter-webmvc`. Then the settings, in `application.yaml`:
+**Web dependencies:** none of your own. The starter brings `spring-boot-starter-websocket`, which brings Spring MVC
+and Tomcat (`spring-boot-starter-webmvc`). An app that already has `spring-boot-starter-webmvc` keeps it; the two go
+together.
+
+The settings, in `src/main/resources/application.yaml`:
 
 ```yaml
+server:
+  port: 8090
+
 modcron.bridge:
   name: demo-shop                 # the name Modcron shows for this app
   data-dir: data/bridge           # outbox, ids seen, keys: keep it across restarts and deploys
-  address: ws://host.docker.internal:8090/modcron-bridge   # where Modcron reaches the app (see below)
+  address: ws://host.docker.internal:8090/modcron-bridge   # where Modcron reaches the app: see below
 ```
 
-- `address` is put into the pairing codes your app makes, so it must be the address *Modcron* can reach. When Modcron
-  runs in Docker on the same machine (section 4), that is `host.docker.internal`, not `localhost`. Behind a proxy with
-  TLS it is `wss://your.domain/modcron-bridge`.
-- `path` is where the app listens; the default is `/modcron-bridge`.
-- Other settings: `admin-path` (`/admin/modcron-bridge`), `pair-with`, `max-message-bytes` (64 MiB),
-  `window-bytes` (4 MiB), `outbox.max-messages` (10,000), `outbox.max-bytes` (100 MiB).
+`address` is put into the pairing codes the app makes, so it must be the address **Modcron** can reach, which is not
+always the one you use:
 
-The pairing page (section 4.5) refuses everyone until you say who may use it. Declare a bean that checks your own
-admin login. For a first try on your own machine, this lets only a browser on that machine in:
+| Where Modcron runs | `address` |
+|---|---|
+| In Docker on the same machine, with `--add-host=host.docker.internal:host-gateway` (section 4.1) | `ws://host.docker.internal:8090/modcron-bridge` |
+| On the same machine without Docker, or in Docker with `--network host` | `ws://localhost:8090/modcron-bridge` |
+| Elsewhere, the app behind a proxy with TLS | `wss://shop.example.com/modcron-bridge` |
 
-```java
-@Bean
-ModcronBridgeAdmin bridgeAdmin() {
-  return request -> "127.0.0.1".equals(request.getRemoteAddr()) || "0:0:0:0:0:0:0:1".equals(request.getRemoteAddr());
-}
-```
+Left out, it is worked out from the browser's request to the pairing page, which is right only when Modcron reaches
+the app at that same address.
+
+Other settings: `path` (where the app listens, default `/modcron-bridge`), `admin-path` (the pairing page, default
+`/admin/modcron-bridge`), `pair-with`, `max-message-bytes` (64 MiB), `window-bytes` (4 MiB), `outbox.max-messages`
+(10,000), `outbox.max-bytes` (100 MiB).
 
 ## 3. Events, handlers and calls in your code
 
-**An event** your app sends: a record, named once.
+The library's types are in `com.modcron.bridge` (`Bridge`, `BridgeEvent`, `BridgeHandler`, `BridgeContext`,
+`BridgeOffline`, `BridgeTimedOut`, `BridgeRefused`, `BridgeOutboxFull`); the Spring ones are in
+`com.modcron.bridge.spring` (`ModcronBridgeAdmin`, `BridgeUpEvent`, `BridgeDownEvent`). The starter makes the `Bridge`
+bean; inject it.
+
+A complete minimal app, in one file, `src/main/java/com/example/shop/ShopApplication.java`:
 
 ```java
-@BridgeEvent(name = "order-placed", description = "A customer placed an order")
-public record OrderPlaced(String orderId, String email, int totalCents) {}
+package com.example.shop;
 
-bridge.send(new OrderPlaced(id, email, cents));   // inject Bridge; on disk when send returns
-```
+import com.modcron.bridge.Bridge;
+import com.modcron.bridge.BridgeContext;
+import com.modcron.bridge.BridgeEvent;
+import com.modcron.bridge.BridgeHandler;
+import com.modcron.bridge.BridgeOffline;
+import com.modcron.bridge.BridgeRefused;
+import com.modcron.bridge.BridgeTimedOut;
+import com.modcron.bridge.spring.ModcronBridgeAdmin;
+import java.time.Duration;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.context.annotation.Bean;
+import org.springframework.http.ResponseEntity;
+import org.springframework.stereotype.Component;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 
-**A handler** Modcron calls: a method on any bean. Its return value is the answer; `void` for Bridge Out.
+@SpringBootApplication
+public class ShopApplication {
+  public static void main(String[] args) {
+    SpringApplication.run(ShopApplication.class, args);
+  }
 
-```java
-@Component
-public class Greetings {
-  public record GreetRequest(String name) {}
-  public record Greeting(String text) {}
+  /** Who may use the pairing page. Here: only a browser on this machine. Use your real admin login instead. */
+  @Bean
+  ModcronBridgeAdmin bridgeAdmin() {
+    return request -> "127.0.0.1".equals(request.getRemoteAddr())
+        || "0:0:0:0:0:0:0:1".equals(request.getRemoteAddr());
+  }
 
-  @BridgeHandler(name = "greet", description = "Answers with a greeting for a name")
-  public Greeting greet(GreetRequest request, BridgeContext context) {
-    if (request.name() == null || request.name().isBlank()) {
-      throw new IllegalArgumentException("a name is needed");   // goes back to the node's error output, in words
+  /** An event the app sends: a record, named once. Records anywhere in the app's packages are found. */
+  @BridgeEvent(name = "order-placed", description = "A customer placed an order")
+  public record OrderPlaced(String orderId, String email, int totalCents) {}
+
+  /** A call the app takes from Modcron (Bridge Call, or Bridge Out with a void method). */
+  @Component
+  public static class Greetings {
+    public record GreetRequest(String name) {}
+
+    public record Greeting(String text) {}
+
+    @BridgeHandler(name = "greet", description = "Answers with a greeting for a name")
+    public Greeting greet(GreetRequest request, BridgeContext context) {
+      if (request.name() == null || request.name().isBlank()) {
+        throw new IllegalArgumentException("a name is needed");  // back to Modcron's error output, in words
+      }
+      return new Greeting("Hello, " + request.name() + "!");
     }
-    return new Greeting("Hello, " + request.name() + "!");
+  }
+
+  @RestController
+  public static class Shop {
+    private final Bridge bridge;
+
+    public Shop(Bridge bridge) {
+      this.bridge = bridge;
+    }
+
+    public record NewOrder(String email, int totalCents) {}
+
+    public record StockQuestion(String sku) {}
+
+    public record StockAnswer(String sku, int inStock) {}
+
+    /** Sends an event: on disk when send returns; it reaches Modcron once, even across restarts. */
+    @PostMapping("/orders")
+    public Map<String, String> placeOrder(@RequestBody NewOrder order) {
+      String id = UUID.randomUUID().toString();
+      bridge.send(new OrderPlaced(id, order.email(), order.totalCents()));
+      return Map.of("orderId", id);
+    }
+
+    /** Makes a call to Modcron and waits for its answer. */
+    @GetMapping("/stock")
+    public ResponseEntity<?> stock(@RequestParam String sku) {
+      try {
+        return ResponseEntity.ok(
+            bridge.call("check-stock", new StockQuestion(sku), Duration.ofSeconds(10), StockAnswer.class));
+      } catch (BridgeOffline e) {
+        return ResponseEntity.status(503).body(Map.of("error", e.getMessage()));   // not connected now
+      } catch (BridgeTimedOut e) {
+        return ResponseEntity.status(504).body(Map.of("error", e.getMessage()));   // no answer in time
+      } catch (BridgeRefused e) {
+        return ResponseEntity.status(502).body(Map.of("error", e.getMessage()));   // Modcron said no, in words
+      }
+    }
+
+    /** The bridge's state: UNPAIRED, PAIRING, UP or DOWN, with counts. */
+    @GetMapping("/bridge-status")
+    public Object status() {
+      return bridge.status();
+    }
   }
 }
 ```
 
-A handler may see a message again after a crash, with the same `context.messageId()`: make it safe to repeat.
+Build and start it: `mvn package`, then `java -jar target/shop-1.0.0.jar`. `curl localhost:8090/bridge-status` says
+`"state": "UNPAIRED"`.
 
-**A call** your app makes, answered by a Bridge In flow in Modcron:
-
-```java
-public record StockQuestion(String sku) {}
-public record StockAnswer(String sku, int inStock) {}
-
-try {
-  StockAnswer a = bridge.call("check-stock", new StockQuestion(sku), Duration.ofSeconds(10), StockAnswer.class);
-} catch (BridgeOffline e) {        // Modcron is not connected now
-} catch (BridgeTimedOut e) {       // no answer in time
-} catch (BridgeRefused e) {        // Modcron said no; e.getMessage() says why
-}
-```
-
-`bridge.status()` tells you the state: `UNPAIRED`, `PAIRING`, `UP` or `DOWN`, with counts.
+- A handler takes at most a request record and a `BridgeContext`, in any order. Its return value is the answer; `void`
+  for Bridge Out.
+- A handler may see a message again after a crash, with the same `context.messageId()`: make it safe to repeat.
+- `bridge.send` throws `BridgeOutboxFull` when the outbox is full.
 
 ## 4. The Modcron side, step by step
 
@@ -135,7 +248,8 @@ docker run -d --name modcron \
 - Port **8080** is the UI and the Server API (`http://localhost:8080/api/v1`).
 - Port **8081** is the **flows port**. It is not needed for a bridge to an app, because Modcron dials out.
 - `MODCRON_INSTALLATION_STATISTICS_NEVER=true` turns off anonymous installation statistics.
-- `--add-host` lets Modcron reach your app on the host as `host.docker.internal`.
+- `--add-host` lets Modcron reach your app on the host as `host.docker.internal`. With `--network host` instead (Linux),
+  leave out the `-p` and `--add-host` lines, and Modcron reaches the app as `localhost` (the table in section 2).
 
 Wait until `curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/v1/health` gives `200`. It starts in a few
 seconds.
@@ -159,7 +273,9 @@ The answer says `"level": "configure"` and `"installationStatistics": {"sending"
 
 ### 4.3 Install the Bridge plugin from the catalogue
 
-The Bridge nodes come in a **plugin** listed in Modcron's **plugin catalogue**.
+The Bridge nodes come in a **plugin** listed in Modcron's **plugin catalogue**. Installing it needs internet access
+from the Modcron server: it fetches the signed catalogue from `api.modcron.com` and then downloads the plugin's
+release (about 220 KB).
 
 - **UI:** the plugins panel, **From the plugin catalogue**, find **Bridge (beta)**, Install. *(UI not yet checked)*
 - **curl:** start the install, then follow its job until `done`:
@@ -177,6 +293,10 @@ The Bridge nodes come in a **plugin** listed in Modcron's **plugin catalogue**.
 
 A **namespace** groups your flows. A **service** holds settings that nodes share; a **Bridge pairing** service stands
 for one bridge. Because your app always listens, the pairing's role is **Connect**.
+
+A fresh server is not empty: it starts with example flows (three flows, in their own namespace) so that people have
+something to look at. Leave them alone, or start the server with `-e MODCRON_EXAMPLES=false` to leave them out. Work
+in a namespace of your own.
 
 - **UI:** Configure, add a namespace `shop`; in its **Services…**, add a **Bridge pairing** named `demo-shop`, role
   **Connect**. *(UI not yet checked)*
@@ -199,8 +319,21 @@ A code is valid 10 minutes and works once. Either side may make it.
 1. Start your app and open `http://localhost:8090/admin/modcron-bridge` on its machine. Press **Make a pairing code**,
    then copy the code from the box (it starts with `mcb1:`). The page also shows the address in the code: check that
    Modcron can reach it. The app's state is now `PAIRING`.
-2. Deploy the service and your flows first (4.6 and 4.7). Then paste the code into the `demo-shop` service's
-   **pairing code** field.
+
+   **Without a browser:** the button is a plain form `POST` to the same address. The answer is the HTML page, with the
+   code alone inside its `<textarea>` (HTML-escaped; a code has no characters that need it). There is no plain-text
+   answer. From the app's machine:
+
+   ```sh
+   CODE=$(curl -s -X POST http://localhost:8090/admin/modcron-bridge \
+     | python3 -c "import sys,re,html; print(html.unescape(re.search(r'<textarea[^>]*>(.*?)</textarea>', sys.stdin.read(), re.S).group(1)).strip())")
+   echo "$CODE"     # mcb1:...
+   ```
+
+   Your `ModcronBridgeAdmin` decides who may do this. An app with Spring Security also needs its CSRF token on that
+   `POST`, as for any form.
+2. Deploy the service and your flows first (4.6 and 4.7). Then, at once, paste the code into the `demo-shop`
+   service's **pairing code** field.
    - **UI:** the service `demo-shop`, field **Pairing code**, save. *(UI not yet checked)*
    - **curl:** (answers 204; no deploy needed for a secret)
 
@@ -208,14 +341,27 @@ A code is valid 10 minutes and works once. Either side may make it.
      c -X PUT -d '{"value": "mcb1:..."}' $API/services/shop/demo-shop/secrets/pairingCode
      ```
 
-Modcron then dials the address in the code, and within a second the app's state turns `UP`: `bridge.status()` shows
-`"otherSide": {"kind": "server", "name": "modcron", ...}` and, in `otherSideTakes`, the names your Bridge In nodes
-offer (`check-stock`, ...).
+Modcron then dials the address in the code, and the app's state turns `UP`, usually within a few seconds:
+`bridge.status()` shows `"otherSide": {"kind": "server", "name": "modcron", ...}` and, in `otherSideTakes`, the
+names your Bridge In nodes offer (`check-stock`, ...).
+
+**If it stays `PAIRING`:** a pairing deployed with no code and no address tries once, fails ("needs the other side's
+address"), and with plugin 0.1.2 may not try again when the code arrives later. Look at the service's state, then
+reset one Bridge node of that pairing; it then dials with the pasted code:
+
+```sh
+c "$API/status?flowId=from-shop"                                  # the Bridge nodes' state and last words
+c -X POST -d '{}' $API/nodes/orders-in/actions/reset             # dial again
+```
+
+`c $API/services/status` lists every service with its state. There is no `GET` of a single service or node:
+`/services/<namespace>/<name>` and `/nodes/<id>` answer 404.
 
 **Direction 2: Modcron makes the code, the app takes it.**
 
 1. Give the pairing the app's address, because Modcron's code does not carry it:
    `"settings": {"role": "CONNECT", "address": "ws://host.docker.internal:8090/modcron-bridge"}`.
+   With `--network host` it is `ws://localhost:8090/modcron-bridge`.
 2. Have a deployed Bridge node use this pairing (any Bridge node will do; a Bridge Status node is handy), then make the
    code on it. It needs a Configure key.
    - **UI:** Operate, right-click the node › **Make pairing code**. It is shown once, only to you. *(UI not yet checked)*
@@ -349,6 +495,6 @@ Always name your namespace in a deploy. If you work for a person, ask them befor
 - **Tried:** every `curl` step of this guide, on one machine, against the real `edge-ba04931` image with the Bridge
   plugin 0.1.2 from the catalogue and an app built against the released 0.1.0; the library's own tests, against a
   stand-in Modcron; the protocol between two real Modcron servers through the Bridge plugin.
-- **Untried:** the UI steps; the `docker run` line as written (the image was run with an equivalent runner on host
+- **Untried:** the UI steps; Spring Boot 4.0.x (it fails, section 2); the `docker run` line as written (the image was run with an equivalent runner on host
   networking, so `host.docker.internal` was not needed); a bridge across two machines or the internet; a TLS proxy in front of the app;
   outages longer than a minute against a real server; attachments against a real server. The Bridge plugin is a beta.
