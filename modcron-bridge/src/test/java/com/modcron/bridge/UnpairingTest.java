@@ -167,7 +167,7 @@ class UnpairingTest {
     java.nio.file.Files.writeString(file, json.replaceFirst("\\{", "{\"unpaired\": {\"at\": \"soon\"},"));
     assertThatThrownBy(() -> Bridge.builder().name("test-app").dataDir(dir.resolve("app")).build())
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageEndingWith("the unpaired note's time 'soon' is not an instant");
+        .hasMessageEndingWith("the unpaired note's time 'soon' is not a date and time");
   }
 
   @Test

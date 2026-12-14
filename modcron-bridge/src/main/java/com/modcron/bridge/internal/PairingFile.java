@@ -112,7 +112,7 @@ public final class PairingFile implements Pairing {
           unpaired = new Unpaired(note.path("by").asString(null), Instant.parse(at));
         } catch (java.time.format.DateTimeParseException e) {
           throw new IllegalStateException("cannot read " + file + ": the unpaired note's time '" + at
-              + "' is not an instant", e);
+              + "' is not a date and time", e);
         }
       }
     } catch (IOException e) {
