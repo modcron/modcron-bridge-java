@@ -26,7 +26,7 @@ Add the starter (from `https://repo.luumo.ai/releases`):
 <dependency>
   <groupId>com.modcron</groupId>
   <artifactId>modcron-bridge-spring-boot-starter</artifactId>
-  <version>0.1.0</version>
+  <version>0.1.1</version>
 </dependency>
 ```
 
