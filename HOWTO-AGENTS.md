@@ -232,7 +232,7 @@ Build and start it: `mvn package`, then `java -jar target/shop-1.0.0.jar`. `curl
 
 Every `curl` step here was run against the real `edge-ba04931` image, with an app built against the released 0.1.0.
 The UI steps follow the UI's and the plugin's own words but have not been clicked through yet: they are marked
-*(UI not yet checked)*. Do the steps in this order: the plugin before the service, and the deploy before pasting a code.
+*(UI not yet checked)*. Do the steps in this order: the plugin before the service, and the pairing code pasted **before** the deploy.
 
 ### 4.1 Run Modcron
 
@@ -253,6 +253,11 @@ docker run -d --name modcron \
 
 Wait until `curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/v1/health` gives `200`. It starts in a few
 seconds.
+
+**Not using Docker** (Podman, buildah, Kubernetes…): run the image's entrypoint, `/opt/modcron/entrypoint.sh`, as the
+image's user (uid 10001), with a writable folder mounted at `/data` owned by uid 10001 (`chown -R 10001:10001
+<folder>`). The entrypoint says so in words if `/data` is not writable. The key file of 4.2 is then in that folder on
+your machine: `<folder>/first-access-key.txt`.
 
 ### 4.2 First sign-in: the key
 
@@ -300,7 +305,8 @@ in a namespace of your own.
 
 - **UI:** Configure, add a namespace `shop`; in its **Services…**, add a **Bridge pairing** named `demo-shop`, role
   **Connect**. *(UI not yet checked)*
-- **curl:**
+- **curl:** a namespace id is 1 to 64 lowercase letters, digits and `-`, starting with a letter (`shop`, `shop-1`;
+  not `Shop`, `my_shop` or `1shop`, which are refused in words):
 
   ```sh
   c -X POST -d '{"id": "shop", "name": "shop", "variables": {}}' $API/draft/namespaces
@@ -332,27 +338,24 @@ A code is valid 10 minutes and works once. Either side may make it.
 
    Your `ModcronBridgeAdmin` decides who may do this. An app with Spring Security also needs its CSRF token on that
    `POST`, as for any form.
-2. Deploy the service and your flows first (4.6 and 4.7). Then, at once, paste the code into the `demo-shop`
-   service's **pairing code** field.
+2. Paste the code into the `demo-shop` service's **pairing code** field **before you deploy** (the service may still
+   be only in the draft). Then write your flows (4.6) and deploy (4.7).
    - **UI:** the service `demo-shop`, field **Pairing code**, save. *(UI not yet checked)*
-   - **curl:** (answers 204; no deploy needed for a secret)
+   - **curl:** (answers 204; a secret takes effect without a deploy)
 
      ```sh
      c -X PUT -d '{"value": "mcb1:..."}' $API/services/shop/demo-shop/secrets/pairingCode
      ```
 
-Modcron then dials the address in the code, and the app's state turns `UP`, usually within a few seconds:
+Once deployed, Modcron dials the address in the code, and the app's state turns `UP` within a second:
 `bridge.status()` shows `"otherSide": {"kind": "server", "name": "modcron", ...}` and, in `otherSideTakes`, the
 names your Bridge In nodes offer (`check-stock`, ...).
 
-**If it stays `PAIRING`:** a pairing deployed with no code and no address tries once, fails ("needs the other side's
-address"), and with plugin 0.1.2 may not try again when the code arrives later. Look at the service's state, then
-reset one Bridge node of that pairing; it then dials with the pasted code:
-
-```sh
-c "$API/status?flowId=from-shop"                                  # the Bridge nodes' state and last words
-c -X POST -d '{}' $API/nodes/orders-in/actions/reset             # dial again
-```
+**Why paste first:** a pairing that is deployed with neither a code nor an address tries to connect at once, fails
+("Connecting needs the other side's address: give one, or paste a pairing code that has one"), and with plugin 0.1.2
+tries again only about half a minute later. Pasted first, the code is there when the deploy starts the pairing, and the
+app is `UP` within a second. Pasted after the deploy, it comes up by itself within about 30 seconds; resetting nodes
+does not make it sooner. (Tried several times each way.)
 
 `c $API/services/status` lists every service with its state. There is no `GET` of a single service or node:
 `/services/<namespace>/<name>` and `/nodes/<id>` answer 404.
