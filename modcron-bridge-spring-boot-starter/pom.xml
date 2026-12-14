@@ -84,6 +84,8 @@
               <goal>test</goal>
             </goals>
             <configuration>
+              <!-- pinned, so that a targeted run (-Dtest=...) does not hand this execution other tests -->
+              <test>LeanClasspathTest</test>
               <includes>
                 <include>**/LeanClasspathTest.java</include>
               </includes>
