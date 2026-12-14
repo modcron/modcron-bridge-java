@@ -24,9 +24,9 @@ Your app only listens (one WebSocket path on its own port). Modcron always dials
 
 ## 2. Add the starter to your app
 
-**Versions:** Java 21 or newer, and **Spring Boot 4.1 or later**. It was tried with Spring Boot 4.1.3 and 4.2.0. On
-Spring Boot 4.0.x (Jackson 3.0.x) the starter 0.1.0 fails at runtime with `NoSuchMethodError:
-JsonMapper.treeToValue(JsonNode, Class)`.
+**Versions:** Java 21 or newer, and **Spring Boot 4.0 or later**. Covered: Spring Boot 4.0.0 (the oldest versions
+the library's build checks against), and 4.1.3 and 4.2.0 tried with apps. Use the starter 0.1.1 or later: 0.1.0 failed
+on Spring Boot 4.0.x.
 
 The library is in Modcron's Maven repository, `https://repo.luumo.ai/releases`, which needs no login. A complete
 `pom.xml`:
@@ -61,7 +61,7 @@ The library is in Modcron's Maven repository, `https://repo.luumo.ai/releases`, 
     <dependency>
       <groupId>com.modcron</groupId>
       <artifactId>modcron-bridge-spring-boot-starter</artifactId>
-      <version>0.1.0</version>
+      <version>0.1.1</version>
     </dependency>
   </dependencies>
 
@@ -525,6 +525,6 @@ The ids here (`from-shop`, `greet-start`, …) are the ones you chose in the flo
 - **Tried:** every `curl` step of this guide, on one machine, against the real `edge-ba04931` image with the Bridge
   plugin 0.1.2 from the catalogue and an app built against the released 0.1.0; the library's own tests, against a
   stand-in Modcron; the protocol between two real Modcron servers through the Bridge plugin.
-- **Untried:** the UI steps; Spring Boot 4.0.x (it fails, section 2); the `docker run` line as written (the image was run with an equivalent runner on host
+- **Untried:** the UI steps; the `docker run` line as written (the image was run with an equivalent runner on host
   networking, so `host.docker.internal` was not needed); a bridge across two machines or the internet; a TLS proxy in front of the app;
   outages longer than a minute against a real server; attachments against a real server. The Bridge plugin is a beta.

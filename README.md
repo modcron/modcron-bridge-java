@@ -1,6 +1,6 @@
 # Modcron Bridge for Java
 
-**Released: 0.1.0, a beta.** New here, or an AI agent joining an app to Modcron? Start with
+**Released: 0.1.1, a beta.** New here, or an AI agent joining an app to Modcron? Start with
 [HOWTO-AGENTS.md](HOWTO-AGENTS.md): a step-by-step guide from nothing to a working bridge.
 
 How far it has been tried:
@@ -26,13 +26,13 @@ server by one paired, encrypted, reliable connection: a **bridge**.
 
 ## In a Spring Boot app
 
-Add the starter (from `https://repo.luumo.ai/releases`):
+Add the starter (from `https://repo.luumo.ai/releases`; Java 21 or newer, Spring Boot 4.0 or later):
 
 ```xml
 <dependency>
   <groupId>com.modcron</groupId>
   <artifactId>modcron-bridge-spring-boot-starter</artifactId>
-  <version>0.1.0</version>
+  <version>0.1.1</version>
 </dependency>
 ```
 
