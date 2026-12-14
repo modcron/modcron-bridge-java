@@ -20,6 +20,7 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.UUID;
@@ -29,7 +30,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * This side's pairing, kept in {@code pairing.json} (mode 600, written to a temporary file and moved into place): its
- * stable id, its key pair, the other side's pinned key and name, and an open pairing code (made or pasted).
+ * stable id, its key pair, the other side's pinned key and name, an open pairing code (made or pasted), and a note of
+ * the other side that unpaired this one, until it pairs again.
  */
 public final class PairingFile implements Pairing {
   private static final JsonMapper JSON = FrameCodec.mapper();
@@ -48,6 +50,15 @@ public final class PairingFile implements Pairing {
   private PairingCode pasted;
   private String lastPastedToken;
   private SpentCode spent;
+  private Unpaired unpaired;
+
+  /**
+   * The other side said it unpaired this side.
+   *
+   * @param by its name
+   * @param at when
+   */
+  public record Unpaired(String by, Instant at) {}
 
   private PairingFile(Path file, String name, Clock clock, SecureRandom random) {
     this.file = file;
@@ -90,6 +101,10 @@ public final class PairingFile implements Pairing {
       spent = json.hasNonNull("spentDigest")
           ? new SpentCode(json.get("spentDigest").asString(), java.time.Instant.parse(json.get("spentAt").asString()))
           : null;
+      JsonNode note = json.get("unpaired");
+      unpaired = note != null && note.isObject()
+          ? new Unpaired(note.path("by").asString(null), Instant.parse(note.get("at").asString()))
+          : null;
     } catch (IOException e) {
       throw new UncheckedIOException("cannot read " + file, e);
     }
@@ -116,6 +131,11 @@ public final class PairingFile implements Pairing {
     if (spent != null) {
       json.put("spentDigest", spent.digest());
       json.put("spentAt", spent.at().toString());
+    }
+    if (unpaired != null) {
+      ObjectNode note = json.putObject("unpaired");
+      note.put("by", unpaired.by());
+      note.put("at", unpaired.at().toString());
     }
     try {
       Files.createDirectories(file.getParent());
@@ -155,6 +175,11 @@ public final class PairingFile implements Pairing {
     return otherName;
   }
 
+  /** {@return who unpaired this side and when, until it pairs again; or null} */
+  public synchronized Unpaired unpaired() {
+    return unpaired;
+  }
+
   /**
    * Makes a new pairing code; ends the current pairing.
    *
@@ -166,6 +191,7 @@ public final class PairingFile implements Pairing {
     pinned = null;
     otherName = null;
     pasted = null;
+    unpaired = null;
     made = PairingCode.make(address, keys.publicKey(), name, clock.instant(), random);
     save();
     return made;
@@ -189,6 +215,7 @@ public final class PairingFile implements Pairing {
     pinned = null;
     otherName = null;
     made = null;
+    unpaired = null;
     pasted = code;
     lastPastedToken = code.token();
     save();
@@ -197,12 +224,35 @@ public final class PairingFile implements Pairing {
 
   /** Forgets the other side's key and any open code; makes a new key pair. */
   public synchronized void unpair() {
+    forget();
+    unpaired = null;
+    save();
+  }
+
+  private void forget() {
     keys = X25519KeyPair.generate(random);
     pinned = null;
     otherName = null;
     made = null;
     pasted = null;
+  }
+
+  /**
+   * The other side said it has unpaired: unpairs here too, but only while its key is still the pinned one (a session
+   * of an earlier pairing must not end a newer one), and notes who and when, so that it is still said after a restart.
+   *
+   * @param otherStaticKey the key of the side that said so
+   * @return whether this side unpaired now
+   */
+  public synchronized boolean unpairIfPinned(byte[] otherStaticKey) {
+    if (pinned == null || !Arrays.equals(pinned, otherStaticKey)) {
+      return false;
+    }
+    Unpaired note = new Unpaired(otherName == null ? "the other side" : otherName, clock.instant());
+    forget();
+    unpaired = note;
     save();
+    return true;
   }
 
   @Override

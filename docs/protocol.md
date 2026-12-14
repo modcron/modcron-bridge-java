@@ -1,8 +1,16 @@
 # Modcron Bridge protocol, version 1 (draft)
 
 **Status: draft.** Frozen as version 1 at the first release; until then it may change without a version bump.
-After that, every change to a frame, a field or a rule here raises the version, except the parts marked
-**frozen**, which never change, so that sides of any two versions can always tell each other so in words.
+After that, a change is one of two kinds:
+
+- **Compatible addition:** an optional field that a side which does not know it ignores, as receivers ignore every
+  field not listed. It is listed under [Compatible additions](#compatible-additions) with the library version that
+  first sends it, and does not change the version. Each has a test that a side of the first release (library 0.1.0)
+  ignores it.
+- **Everything else** (a new frame, a field changed or removed, a rule changed) raises the version.
+
+The parts marked **frozen** never change but by a compatible addition, so that sides of any two versions can always
+tell each other so in words.
 
 The words _must_, _must not_ and _may_ are used as in RFC 2119.
 
@@ -55,7 +63,12 @@ with no token, that this side is not paired with the side named in the `hello`. 
 such a digest waits at most 5 seconds for the `hello` of a key it does not know, and changes nothing meanwhile. A side
 with no spent code refuses at once, as before.
 
-**Unpairing** on either side forgets the keys. The other side's next connection is then refused as above.
+**Unpairing.** A side that unpairs while connected sends `bye` with `"unpaired": true` and its words, then closes and
+forgets its keys. A side that gets such a `bye` unpairs too: it forgets the pinned key and keeps what waits to be
+sent, for whichever side pairs next. A side unpaired while the other was away forgets its keys at once; the other
+learns it only when its connections are refused as above, and stays paired (and so down) until it is paired again: a
+refused key never unpairs a side, or anyone who can reach it could. A side that connects stops dialling while it has
+neither a pinned key nor a pairing code.
 
 ## Transport and encryption (frozen)
 
@@ -91,7 +104,7 @@ JSON frames have a `"t"` field naming them. Fields not listed are ignored by a r
 | `t` | Sent by | Fields |
 |---|---|---|
 | `hello` (frozen) | both, first | `protocol` (1), `kind` (`server` or `app`), `id` (the side's stable id), `name`, `software` (e.g. `modcron-bridge-java/0.1.0`), `maxMessageBytes`, `windowBytes`, `token` (first connection, paster only) |
-| `bye` (frozen) | both | `reason` (words), before closing on purpose |
+| `bye` (frozen) | both | `reason` (words), before closing on purpose; `unpaired` (optional, true: this side has unpaired, and the receiver unpairs too; a side that does not know the field ignores it) |
 | `offers` | both, after `hello` and on every change | `takes: [{name, description, answers, example}]`, `sends: [{name, description, example}]` |
 | `msg` | both | `id`, `to` (a name), `call` (true when an answer is awaited), `timeoutMs` (calls), `payload` (JSON), `tags` (object of string to string; a tag without a value is `""`), `priority` (integer 0–9, 0 most urgent, Modcron's own scale; left out it is 5; carried, not acted on: order per name is the same whatever the priority), `traceId`, `history` (list of hops), `attachments: [{name, contentType, size, sha256}]` (an attachment is at most 4,294,967,295 bytes, as chunk offsets are unsigned 32-bit; a message with a larger one is refused in words) |
 | `ack` | receiver | `id`, `result`: `taken`, `repeat` (already taken earlier), `busy` (try again later), `unknown-name`, `too-large`, `expired` (a call whose time ran out, or that was withdrawn), `refused`; `words` (for anything but `taken` and `repeat`) |
@@ -105,6 +118,15 @@ JSON frames have a `"t"` field naming them. Fields not listed are ignored by a r
 - A **hop** is `{id, name, kind, node, at}`: the side's stable id and name, its kind (`server` or `app`), what on
   that side the message passed (a server: the node; an app: e.g. `event signup` or `call credit-check`), and the
   instant. The first hop is the origin. An app adds one hop naming itself and the event or call.
+
+### Compatible additions
+
+Optional fields added after the first release, each with the library version that first sends it. A side that does
+not know one ignores it.
+
+| Frame | Field | First sent by |
+|---|---|---|
+| `bye` | `unpaired` | 0.2.0 |
 
 ## Rules
 

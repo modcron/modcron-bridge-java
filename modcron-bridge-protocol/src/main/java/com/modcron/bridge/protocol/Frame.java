@@ -66,11 +66,32 @@ public sealed interface Frame {
       long windowBytes, String token) implements Frame {}
 
   /**
-   * Sent before closing on purpose. Frozen.
+   * Sent before closing on purpose. Frozen, but for one compatible addition: {@code unpaired}, first sent by 0.2.0,
+   * which a side that does not know it ignores.
    *
    * @param reason why, in words
+   * @param unpaired whether this side has unpaired: the receiver unpairs too (left out when false)
    */
-  record Bye(String reason) implements Frame {}
+  record Bye(String reason, @JsonInclude(JsonInclude.Include.NON_DEFAULT) Boolean unpaired) implements Frame {
+    /**
+     * Never a null {@code unpaired}: a {@code bye} without the field (as every 0.1.0 side sends) does not unpair.
+     *
+     * @param reason why, in words
+     * @param unpaired whether this side has unpaired
+     */
+    public Bye {
+      unpaired = Boolean.TRUE.equals(unpaired);
+    }
+
+    /**
+     * A {@code bye} that closes without unpairing.
+     *
+     * @param reason why, in words
+     */
+    public Bye(String reason) {
+      this(reason, false);
+    }
+  }
 
   /**
    * What this side takes and what it sends.

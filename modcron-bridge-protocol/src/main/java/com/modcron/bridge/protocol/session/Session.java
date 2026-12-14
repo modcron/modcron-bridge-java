@@ -65,6 +65,9 @@ public final class Session {
   private Pairing.Verdict verdict;
   private volatile Hello otherHello;
   private String byeReason;
+  private volatile boolean otherSideUnpaired;
+  private volatile boolean saidUnpaired;
+  private volatile boolean refusedOtherKey;
   private volatile String closeReason;
   private volatile long askedNanos;
 
@@ -163,6 +166,32 @@ public final class Session {
   }
 
   /**
+   * {@return whether the other side said, over this open session, that it has unpaired} Only a {@code bye} with
+   * {@code unpaired} that came after both {@code hello}s counts: before that the other side's key is not yet known to
+   * be the pinned one. Set before the listener hears that the session closed.
+   */
+  public boolean otherSideUnpaired() {
+    return otherSideUnpaired;
+  }
+
+  /**
+   * {@return whether this side said, over this open session, that it has unpaired} True once its {@code bye} with
+   * {@code unpaired} went out, set before the listener hears that the session closed: the side forgets its keys then,
+   * after the other side was told.
+   */
+  public boolean saidUnpaired() {
+    return saidUnpaired;
+  }
+
+  /**
+   * {@return whether this side refused the other side's key after the handshake} (not pinned, and no pairing code
+   * that takes it), at once or after waiting for its {@code hello}. Set before the listener hears that the session closed.
+   */
+  public boolean refusedOtherKey() {
+    return refusedOtherKey;
+  }
+
+  /**
    * Sends a frame. Its parts go out together; frames from several threads do not mix.
    *
    * @param frame the frame
@@ -204,6 +233,21 @@ public final class Session {
    * @param reason why, in words
    */
   public void close(String reason) {
+    close(reason, false);
+  }
+
+  /**
+   * Closes on purpose because this side has unpaired: sends {@code bye} with {@code unpaired} and the reason, so that
+   * the other side unpairs too, and closes the link. Said only over an open session; otherwise as
+   * {@link #close(String)}.
+   *
+   * @param reason why, in words (a side that does not know {@code unpaired} shows only these)
+   */
+  public void closeUnpaired(String reason) {
+    close(reason, state == State.OPEN);
+  }
+
+  private void close(String reason, boolean unpaired) {
     if (state == State.CLOSED) {
       return;
     }
@@ -211,7 +255,8 @@ public final class Session {
       try {
         if (sendLock.tryLock(1, TimeUnit.SECONDS)) {
           try {
-            send(new Bye(reason));
+            send(new Bye(reason, unpaired));
+            saidUnpaired = unpaired;
           } finally {
             sendLock.unlock();
           }
@@ -285,7 +330,10 @@ public final class Session {
       state = State.HELLO;
       verdict = pairing.check(otherStaticKey);
       switch (verdict) {
-        case Pairing.Verdict.Refuse refuse -> close(refuse.words());
+        case Pairing.Verdict.Refuse refuse -> {
+          refusedOtherKey = true;
+          close(refuse.words());
+        }
         case Pairing.Verdict.Paste paste -> send(withToken(paste.token()));
         case Pairing.Verdict.Pinned pinned -> send(ownHello);
         case Pairing.Verdict.Make make -> {
@@ -300,6 +348,8 @@ public final class Session {
     switch (frame) {
       case Bye bye -> {
         byeReason = bye.reason() == null || bye.reason().isBlank() ? "the other side closed" : bye.reason();
+        // only over an open session is the sender known to hold the pinned key: anyone else could unpair this side
+        otherSideUnpaired = bye.unpaired() && state == State.OPEN;
         finish(byeReason);
       }
       case Hello hello -> hello(hello);
@@ -334,6 +384,7 @@ public final class Session {
     }
     switch (verdict) {
       case Pairing.Verdict.Ask ask -> {
+        refusedOtherKey = true;
         close(pairing.refuseUnknown(otherStaticKey, hello));
         return;
       }
@@ -418,6 +469,7 @@ public final class Session {
     long now = System.nanoTime();
     long gone = timing.goneAfter().toNanos();
     if (askedNanos != 0 && state == State.HELLO && now - askedNanos > Math.min(gone / 2, ASK_LIMIT.toNanos())) {
+      refusedOtherKey = true;
       close(PairingWords.NOT_PAIRED);
     } else if (state != State.OPEN && now - startedNanos > gone) {
       finish("the handshake did not finish within " + seconds(timing.goneAfter()));

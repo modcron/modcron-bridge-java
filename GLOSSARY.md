@@ -15,8 +15,14 @@ _Avoid_: tunnel, link (in prose)
 _Avoid_: peer (in prose), remote
 
 **Pairing** — The lasting trust between two sides: each holds the other's public key. Made once with a pairing code;
-ended by **unpairing** on either side, which drops the keys.
+ended by **unpairing** on either side, which drops the keys (and, when connected, tells the other side, which unpairs
+too).
 _Avoid_: registration, binding
+
+**Unpaired** — The state of a side that holds no pairing: never paired, or unpaired by itself or by the other side. Its
+waiting events stay in the outbox and are sent after it pairs again. A paired side whose other side is away is **down**,
+not unpaired.
+_Avoid_: disconnected, reset
 
 **Pairing code** — A short text made by one side and pasted into the other once: the address to connect to, a
 one-time token and the maker's key fingerprint. Valid 10 minutes, usable once. A code

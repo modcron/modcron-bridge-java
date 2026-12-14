@@ -68,6 +68,13 @@ public final class Bridge implements AutoCloseable {
   /** The default most bytes waiting in the outbox: 100 MiB. */
   public static final long DEFAULT_OUTBOX_BYTES = 100L << 20;
 
+  /**
+   * Why the bridge is down while the other side's key is refused: the other side may have unpaired while this app was
+   * away. A refused key never unpairs this side, or anyone who can reach it could.
+   */
+  static final String NOT_RECOGNISED =
+      "the other side does not recognise this pairing; if it was unpaired there, make a new pairing code";
+
   private static final Logger LOG = Logger.getLogger(Bridge.class.getName());
   private static final long OUTBOX_SEGMENT_BYTES = 16L << 20;
 
@@ -257,6 +264,10 @@ public final class Bridge implements AutoCloseable {
       session = current;
     }
     if (session == null || !session.isOpen()) {
+      String unpaired = unpairedWords();
+      if (unpaired != null) {
+        throw new BridgeOffline(unpaired + ": cannot call '" + to + "'");
+      }
       throw new BridgeOffline(otherSideName() + " is offline" + (reason == null ? "" : " (" + reason + ")")
           + ": cannot call '" + to + "'");
     }
@@ -370,9 +381,35 @@ public final class Bridge implements AutoCloseable {
       Frame.Offers offers = delivery.lastOffers();
       BridgeStatus.Counts counts = new BridgeStatus.Counts(outbox.waitingMessages(), sent.get(), failed.get(),
           received.get(), repeats.get());
+      PairingFile.Unpaired unpaired = state == BridgeStatus.State.UNPAIRED ? pairing.unpaired() : null;
+      if (unpaired != null) {
+        return new BridgeStatus(state, other, unpaired.at(), unpairedWords(unpaired.by(), counts.waiting()), counts,
+            offers == null ? List.of() : offers.takes());
+      }
       return new BridgeStatus(state, other, since, state == BridgeStatus.State.UP ? null : reason, counts,
           offers == null ? List.of() : offers.takes());
     }
+  }
+
+  /** {@return the words for an app the other side unpaired, or null when it did not} */
+  private String unpairedWords() {
+    BridgeStatus status = status();
+    return status.state() == BridgeStatus.State.UNPAIRED && pairing.unpaired() != null ? status.reason() : null;
+  }
+
+  /**
+   * The words for an app the other side unpaired, with what waits in its outbox for the next pairing.
+   *
+   * @param by the other side's name
+   * @param waiting events waiting
+   * @return the words
+   */
+  static String unpairedWords(String by, long waiting) {
+    String words = "'" + by + "' unpaired this app: make a new pairing code to pair again";
+    if (waiting == 1) {
+      return words + "; 1 event waits to be sent after you pair again";
+    }
+    return waiting > 1 ? words + "; " + waiting + " events wait to be sent after you pair again" : words;
   }
 
   /**
@@ -400,10 +437,23 @@ public final class Bridge implements AutoCloseable {
     }
   }
 
-  /** Forgets the other side: its next connection is refused ("not paired"). Events keep waiting in the outbox. */
+  /**
+   * Forgets the other side. When it is connected it is told first ({@code bye} with {@code unpaired}), so that it
+   * unpairs too; then the keys go. A connection after this is refused ("not paired"). Events keep waiting in the
+   * outbox for the next pairing.
+   */
   public void unpair() {
-    pairing.unpair();
-    dropSession("unpaired");
+    Session session;
+    synchronized (stateLock) {
+      session = current;
+    }
+    if (session != null) {
+      // when the bye goes out, the keys go as the session closes (see closed), before anyone hears it is down
+      session.closeUnpaired("unpaired by " + name + ": make a new pairing code to pair again");
+    }
+    if (session == null || !session.saidUnpaired()) {
+      pairing.unpair();
+    }
   }
 
   /**
@@ -572,8 +622,17 @@ public final class Bridge implements AutoCloseable {
     }
 
     @Override
-    public void closed(Session session, String why) {
+    public void closed(Session session, String closeReason) {
       intake.closed(session);
+      // said over the open session of the pinned key: unpair too, keeping the outbox for the next pairing
+      if (session.otherSideUnpaired()) {
+        pairing.unpairIfPinned(session.otherStaticKey());
+      }
+      if (session.saidUnpaired()) {
+        pairing.unpair();
+      }
+      // a refused key while paired: perhaps unpaired over there while this app was away, but never taken as that
+      String why = session.refusedOtherKey() && pairing.isPaired() ? NOT_RECOGNISED : closeReason;
       boolean wasCurrent;
       synchronized (stateLock) {
         wasCurrent = current == session;

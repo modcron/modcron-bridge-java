@@ -4,12 +4,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.modcron.bridge.protocol.Frame.Ack;
+import com.modcron.bridge.protocol.Frame.Bye;
 import com.modcron.bridge.protocol.Frame.Hello;
 import com.modcron.bridge.protocol.Frame.Kind;
 import com.modcron.bridge.protocol.Frame.Msg;
 import com.modcron.bridge.protocol.Frame.Result;
+import java.lang.reflect.RecordComponent;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -30,6 +35,71 @@ class FrameCodecTest {
         "{\"t\":\"hello\",\"protocol\":1,\"kind\":\"app\",\"id\":\"app-1\",\"name\":\"investor-site\","
             + "\"software\":\"modcron-bridge-java/0.1.0\",\"maxMessageBytes\":67108864,\"windowBytes\":4194304}");
     assertThat(new FrameCodec.Reader(1 << 20).read(plaintext)).isEqualTo(hello);
+  }
+
+  @Test
+  void aByeSaysUnpairedOnlyWhenItUnpairs() {
+    assertThat(json(new Bye("unpaired by modcron-1", true)))
+        .isEqualTo("{\"t\":\"bye\",\"reason\":\"unpaired by modcron-1\",\"unpaired\":true}");
+    assertThat(json(new Bye("the app is stopping"))).isEqualTo("{\"t\":\"bye\",\"reason\":\"the app is stopping\"}");
+    FrameCodec.Reader reader = new FrameCodec.Reader(1000);
+    assertThat(reader.read("J{\"t\":\"bye\",\"reason\":\"x\"}".getBytes(StandardCharsets.UTF_8)))
+        .isEqualTo(new Bye("x", false));
+    assertThat(reader.read("J{\"t\":\"bye\",\"reason\":\"x\",\"unpaired\":true}".getBytes(StandardCharsets.UTF_8)))
+        .isEqualTo(new Bye("x", true));
+  }
+
+  /**
+   * {@code unpaired} is a compatible addition: the released 0.1.0 protocol code, loaded on its own, reads such a
+   * {@code bye} as the plain one it knows, with the same words.
+   */
+  @Test
+  void aReleased010SideReadsAByeThatSaysUnpairedAsAPlainBye() throws Exception {
+    Path jar = Path.of(System.getProperty("released.protocol.jar",
+        "target/released/modcron-bridge-protocol-0.1.0.jar"));
+    assertThat(jar).exists();
+    byte[] plaintext = FrameCodec.encode(new Bye("unpaired by modcron-1: make a new pairing code to pair again", true))
+        .parts().getFirst();
+    try (Released released = new Released(jar.toUri().toURL(), FrameCodecTest.class.getClassLoader())) {
+      Class<?> readerType = released.loadClass("com.modcron.bridge.protocol.FrameCodec$Reader");
+      assertThat(readerType.getClassLoader()).isSameAs(released);
+      Object reader = readerType.getConstructor(long.class).newInstance(1000L);
+      Object read = readerType.getMethod("read", byte[].class).invoke(reader, (Object) plaintext);
+      assertThat(read.getClass().getName()).isEqualTo("com.modcron.bridge.protocol.Frame$Bye");
+      assertThat(read.getClass().getRecordComponents()).extracting(RecordComponent::getName)
+          .containsExactly("reason");
+      assertThat(read.getClass().getMethod("reason").invoke(read))
+          .isEqualTo("unpaired by modcron-1: make a new pairing code to pair again");
+    }
+  }
+
+  /** Loads the protocol's classes from a released jar only; everything else (Jackson, the JDK) as usual. */
+  private static final class Released extends URLClassLoader {
+    Released(URL jar, ClassLoader parent) {
+      super(new URL[] {jar}, parent);
+    }
+
+    @Override
+    protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+      if (!name.startsWith("com.modcron.")) {
+        return super.loadClass(name, resolve);
+      }
+      synchronized (getClassLoadingLock(name)) {
+        Class<?> loaded = findLoadedClass(name);
+        if (loaded == null) {
+          loaded = findClass(name);
+        }
+        if (resolve) {
+          resolveClass(loaded);
+        }
+        return loaded;
+      }
+    }
+  }
+
+  private static String json(Frame frame) {
+    byte[] plaintext = FrameCodec.encode(frame).parts().getFirst();
+    return new String(plaintext, 1, plaintext.length - 1, StandardCharsets.UTF_8);
   }
 
   @Test

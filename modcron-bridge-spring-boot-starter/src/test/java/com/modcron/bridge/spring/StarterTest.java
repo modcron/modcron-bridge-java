@@ -117,6 +117,26 @@ class StarterTest {
   }
 
   @Test
+  void modcronUnpairingWhileConnectedIsShownOnThePairingPageAndInHealth() throws Exception {
+    app = new RunningApp(dir.resolve("app")).start();
+    modcron = standIn(StandInModcron.Settings.of("modcron-1", dir.resolve("modcron")));
+    modcron.paste(app.makeCode());
+    modcron.start();
+    modcron.awaitUp(Duration.ofSeconds(10));
+    await(() -> app.bridge().status().isUp());
+
+    modcron.unpairAndSaySo();
+    String words = "'modcron-1' unpaired this app: make a new pairing code to pair again";
+    await(() -> app.bridge().status().state() == BridgeStatus.State.UNPAIRED);
+    assertThat(app.bridge().status().reason()).isEqualTo(words);
+    // the page writes the words as HTML: the quotes around the name are escaped
+    assertThat(app.get("/admin/modcron-bridge", true).body()).contains("unpaired",
+        words.replace("'", "&#39;"), "Make a pairing code");
+    assertThat(app.get("/actuator/health", false).body()).contains("\"state\":\"unpaired\"",
+        "\"reason\":\"" + words + "\"");
+  }
+
+  @Test
   void anAppPairsWithACodeMadeInModcronFromASetting() throws Exception {
     modcron = new StandInModcron(StandInModcron.Settings.of("modcron-1", dir.resolve("modcron")),
         new ConnectorWire(java.net.URI.create("ws://localhost:1/none"), scheduler, new Random(1),
@@ -166,6 +186,8 @@ class StarterTest {
           + app.bridge().status().reason(), e);
     }
     assertThat(app.bridge().status().state()).isEqualTo(BridgeStatus.State.UNPAIRED);
+    // said over the WebSocket before the keys went: the stand-in unpaired too
+    assertThat(modcron.isPaired()).isFalse();
   }
 
   static void await(BooleanSupplier condition) throws InterruptedException {

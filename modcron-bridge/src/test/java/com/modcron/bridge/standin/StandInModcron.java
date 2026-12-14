@@ -173,9 +173,23 @@ public final class StandInModcron implements AutoCloseable {
     return pairing.isPaired();
   }
 
-  /** Forgets the app's key. */
+  /** Forgets the app's key without saying so, as when it unpairs while the app is away. */
   public void unpair() {
     pairing.unpair();
+  }
+
+  /**
+   * Unpairs as Modcron's Unpair does while connected: says so over the open session ({@code bye} with
+   * {@code unpaired}), then forgets the app's key. It keeps dialling with its new key, as an older Modcron would.
+   */
+  public void unpairAndSaySo() {
+    Session session = current;
+    if (session != null) {
+      session.closeUnpaired("unpaired by " + name + ": make a new pairing code to pair again");
+    }
+    if (session == null || !session.saidUnpaired()) {
+      pairing.unpair();
+    }
   }
 
   /** Connects, and again whenever the connection is lost. */
@@ -371,6 +385,12 @@ public final class StandInModcron implements AutoCloseable {
 
     @Override
     public void closed(Session session, String reason) {
+      if (session.otherSideUnpaired()) {
+        pairing.unpairIfPinned(session.otherStaticKey());
+      }
+      if (session.saidUnpaired()) {
+        pairing.unpair();
+      }
       closeReasons.add(reason);
       intake.closed(session);
       if (current == session) {

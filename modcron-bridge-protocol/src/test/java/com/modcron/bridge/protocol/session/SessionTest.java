@@ -242,6 +242,33 @@ class SessionTest {
     assertThat(pair.connectingSide().closed.get(5, TimeUnit.SECONDS))
         .isEqualTo(PairingWords.notPaired("modcron-1"));
     assertThat(pair.listeningSide().opened).isNotDone();
+    assertThat(pair.listening().refusedOtherKey()).isTrue();
+    assertThat(pair.connecting().refusedOtherKey()).isFalse();
+    assertThat(pair.connecting().otherSideUnpaired()).isFalse();
+  }
+
+  @Test
+  void aSideThatUnpairsOverAnOpenSessionSaysSoAndAPlainByeDoesNot() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    Pair first = connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
+    first.listeningSide().opened.get(5, TimeUnit.SECONDS);
+    first.connectingSide().opened.get(5, TimeUnit.SECONDS);
+    first.connecting().closeUnpaired("unpaired by modcron-1");
+    assertThat(first.listeningSide().closed.get(5, TimeUnit.SECONDS)).isEqualTo("unpaired by modcron-1");
+    assertThat(first.listening().otherSideUnpaired()).isTrue();
+    assertThat(first.listening().refusedOtherKey()).isFalse();
+    assertThat(first.connecting().otherSideUnpaired()).isFalse();
+    assertThat(first.connecting().saidUnpaired()).isTrue();
+
+    Pair second = connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
+    second.listeningSide().opened.get(5, TimeUnit.SECONDS);
+    second.connectingSide().opened.get(5, TimeUnit.SECONDS);
+    second.connecting().close("the server is stopping");
+    assertThat(second.listeningSide().closed.get(5, TimeUnit.SECONDS)).isEqualTo("the server is stopping");
+    assertThat(second.listening().otherSideUnpaired()).isFalse();
+    assertThat(second.connecting().saidUnpaired()).isFalse();
   }
 
   @Test

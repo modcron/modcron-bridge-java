@@ -18,4 +18,51 @@
       <artifactId>jackson-databind</artifactId>
     </dependency>
   </dependencies>
+
+  <profiles>
+    <!-- the released 0.1.0 protocol jar, copied for the test that a 0.1.0 side ignores a compatible addition. It has
+         this module's coordinates, so it cannot be a dependency. Not under -Dpublish, which compiles no tests. -->
+    <profile>
+      <id>released-protocol</id>
+      <activation>
+        <property><name>!publish</name></property>
+      </activation>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-dependency-plugin</artifactId>
+            <version>3.9.0</version>
+            <executions>
+              <execution>
+                <id>released-protocol</id>
+                <phase>generate-test-resources</phase>
+                <goals><goal>copy</goal></goals>
+                <configuration>
+                  <artifactItems>
+                    <artifactItem>
+                      <groupId>com.modcron</groupId>
+                      <artifactId>modcron-bridge-protocol</artifactId>
+                      <version>0.1.0</version>
+                      <destFileName>modcron-bridge-protocol-0.1.0.jar</destFileName>
+                    </artifactItem>
+                  </artifactItems>
+                  <outputDirectory>${project.build.directory}/released</outputDirectory>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-surefire-plugin</artifactId>
+            <configuration>
+              <systemPropertyVariables>
+                <released.protocol.jar>${project.build.directory}/released/modcron-bridge-protocol-0.1.0.jar</released.protocol.jar>
+              </systemPropertyVariables>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>

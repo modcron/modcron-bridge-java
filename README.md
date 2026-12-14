@@ -95,6 +95,11 @@ Or pair the other way round: make the code in Modcron and set `modcron.bridge.pa
 (`modcronBridge`: up when Modcron is connected); Micrometer meters `modcron.bridge.waiting`, `.sent`, `.failed` and
 `.received` when Micrometer is there.
 
+**Unpairing.** `bridge.unpair()` tells a connected Modcron, which unpairs too. When Modcron unpairs this app while
+connected, the status is `UNPAIRED` with its words ("'modcron-1' unpaired this app: make a new pairing code to pair
+again; 3 events wait to be sent after you pair again"); waiting events stay in the outbox for whichever Modcron pairs next. A Modcron unpaired while the
+app was away is only seen as a refused key: the app stays `DOWN` and says so, and is never unpaired by a refusal.
+
 **Behind nginx**, give the path its own `location` with the WebSocket upgrade, no buffering and a long read timeout:
 
 ```nginx
@@ -150,6 +155,8 @@ protocol module):
 - 5,000 events through a day offline (the clock sped up), a full outbox refused in words, and a message given up 24
   hours after it was first sent;
 - version mismatch refused in words both ways; an unpaired key refused;
+- unpairing while connected said to the other side, which unpairs too and keeps its outbox for the next pairing; a
+  refused key never taken as unpaired; a 0.1.0 side reads the `bye` that says so as a plain one;
 - the starter in an app with neither Spring Boot's health support nor Micrometer on its classpath (both are optional):
   it starts, pairs and sends.
 
