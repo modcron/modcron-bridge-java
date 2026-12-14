@@ -154,6 +154,23 @@ class UnpairingTest {
   }
 
   @Test
+  void aDamagedUnpairedNoteIsRefusedInWordsAtTheStart() throws Exception {
+    app = Bridge.builder().name("test-app").dataDir(dir.resolve("app")).build();
+    app.close();
+    app = null;
+    Path file = dir.resolve("app").resolve("pairing.json");
+    String json = java.nio.file.Files.readString(file);
+    java.nio.file.Files.writeString(file, json.replaceFirst("\\{", "{\"unpaired\": {},"));
+    assertThatThrownBy(() -> Bridge.builder().name("test-app").dataDir(dir.resolve("app")).build())
+        .isInstanceOf(IllegalStateException.class).hasMessageContaining("cannot read")
+        .hasMessageEndingWith("the unpaired note has no time");
+    java.nio.file.Files.writeString(file, json.replaceFirst("\\{", "{\"unpaired\": {\"at\": \"soon\"},"));
+    assertThatThrownBy(() -> Bridge.builder().name("test-app").dataDir(dir.resolve("app")).build())
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageEndingWith("the unpaired note's time 'soon' is not an instant");
+  }
+
+  @Test
   void theWordsCountWhatWaits() {
     assertThat(Bridge.unpairedWords("modcron-1", 0)).isEqualTo(UNPAIRED);
     assertThat(Bridge.unpairedWords("modcron-1", 1))

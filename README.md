@@ -136,7 +136,9 @@ in [GLOSSARY.md](GLOSSARY.md).
 
 ## Build and proof
 
-Needs Java 21 or newer and Maven: `mvn verify`. Error Prone and javadoc run at zero warnings.
+Needs Java 21 or newer and Maven: `mvn verify`. Error Prone and javadoc run at zero warnings. One test reads frames
+with the released 0.1.0 protocol jar, which the build copies from your Maven repositories: an offline build (`-o`)
+needs `com.modcron:modcron-bridge-protocol:0.1.0` in the local repository first.
 
 The tests are the proof, with fixed seeds, against a stand-in Modcron in test scope (a connecting side built on the
 protocol module):

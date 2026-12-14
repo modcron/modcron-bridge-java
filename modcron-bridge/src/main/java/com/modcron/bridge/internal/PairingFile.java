@@ -102,9 +102,19 @@ public final class PairingFile implements Pairing {
           ? new SpentCode(json.get("spentDigest").asString(), java.time.Instant.parse(json.get("spentAt").asString()))
           : null;
       JsonNode note = json.get("unpaired");
-      unpaired = note != null && note.isObject()
-          ? new Unpaired(note.path("by").asString(null), Instant.parse(note.get("at").asString()))
-          : null;
+      unpaired = null;
+      if (note != null && note.isObject()) {
+        String at = note.path("at").asString(null);
+        if (at == null) {
+          throw new IllegalStateException("cannot read " + file + ": the unpaired note has no time");
+        }
+        try {
+          unpaired = new Unpaired(note.path("by").asString(null), Instant.parse(at));
+        } catch (java.time.format.DateTimeParseException e) {
+          throw new IllegalStateException("cannot read " + file + ": the unpaired note's time '" + at
+              + "' is not an instant", e);
+        }
+      }
     } catch (IOException e) {
       throw new UncheckedIOException("cannot read " + file, e);
     }
