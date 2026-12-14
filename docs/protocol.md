@@ -46,12 +46,14 @@ refused: the side sends `bye` with words ("This side is not paired with '<name>'
 once.
 
 **Refusing a code.** A refusal is a `bye` with its `reason` in words; no frame or field is added. A maker that spent a
-code (or let it run out) remembers a digest of its token for 24 hours. It says the code "was already used or has
-expired" only when the token a stranger-looking key brings in its `hello` matches that digest; with any other token it
-says the code is not one it knows (made on another side, or this side was reset), and with no token, that this side is
-not paired with the side named in the `hello`. To
-tell them apart, a side that holds such a digest waits at most 5 seconds for the `hello` of a key it does not know,
-and changes nothing meanwhile. A side with no spent code refuses at once, as before.
+code remembers a digest of its token for 24 hours (a code that ran out unspent is still held by its maker, whose own
+expiry answers). It says the code "was already used or has expired" only when the token a key brings in its `hello`
+matches that digest. Only a side presenting the spent code itself gets this answer; any other key gets "unknown", so a
+stranger learns nothing about the code, or whether one was spent (only this side's name, as in any refusal of a
+token): with any other token it says the code is not one it knows (made on another side, or this side was reset), and
+with no token, that this side is not paired with the side named in the `hello`. To tell them apart, a side that holds
+such a digest waits at most 5 seconds for the `hello` of a key it does not know, and changes nothing meanwhile. A side
+with no spent code refuses at once, as before.
 
 **Unpairing** on either side forgets the keys. The other side's next connection is then refused as above.
 
