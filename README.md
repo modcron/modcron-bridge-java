@@ -1,6 +1,9 @@
 # Modcron Bridge for Java
 
-**First release (0.1.0): still work in progress.** How far it has been tried:
+**Released: 0.1.0, a beta.** New here, or an AI agent joining an app to Modcron? Start with
+[HOWTO-AGENTS.md](HOWTO-AGENTS.md): a step-by-step guide from nothing to a working bridge.
+
+How far it has been tried:
 
 - **Server to server:** the protocol module is proven between two real Modcron servers, through Modcron's Bridge
   plugin, which is built on it.

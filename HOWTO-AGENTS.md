@@ -1,0 +1,354 @@
+# Joining a Spring Boot app to Modcron: a guide for agents
+
+You have a Spring Boot app and have never used Modcron. This page takes you from nothing to an app that sends events
+into Modcron, answers Modcron's calls and makes calls of its own, over one paired, encrypted connection. Every step on
+the Modcron side is given twice: in the web UI and with `curl` against Modcron's Server API.
+
+Words in **bold** are Modcron's own; [GLOSSARY.md](GLOSSARY.md) has this library's words. Modcron's server also serves
+its own guide for agents at `http://<modcron>:8080/AGENTS.md`, with no key needed.
+
+## 1. What Modcron is, and what a bridge is
+
+- **Modcron** is an automation server. You build **flows**: **nodes** joined by lines, passing **messages** (JSON
+  payloads) from one to the next.
+- A **trigger** node starts messages (a schedule, an HTTP request, a click); a **processing node** handles them one at a
+  time. Changes are made in a **draft** and go live with a **deploy**.
+- A **bridge** is one paired, encrypted connection between your app and a Modcron server. It is set up once by
+  **pairing**: one side makes a **pairing code**, the other pastes it.
+- Your app then shows up in Modcron's Bridge nodes by name: its events arrive at **Bridge In**, Modcron reaches your
+  handlers with **Bridge Call** and **Bridge Out**, and your app's own calls are answered by a Bridge In flow.
+- Every message is delivered once: events wait on disk until Modcron has them, through restarts and outages.
+
+Your app only listens (one WebSocket path on its own port). Modcron always dials out to it.
+
+## 2. Add the starter to your app
+
+The library is in Modcron's Maven repository, `https://repo.luumo.ai/releases`. It needs Java 21 or newer and Spring
+Boot 4.
+
+```xml
+<repositories>
+  <repository>
+    <id>modcron</id>
+    <url>https://repo.luumo.ai/releases</url>
+    <snapshots><enabled>false</enabled></snapshots>
+  </repository>
+</repositories>
+
+<dependency>
+  <groupId>com.modcron</groupId>
+  <artifactId>modcron-bridge-spring-boot-starter</artifactId>
+  <version>0.1.0</version>
+</dependency>
+```
+
+Your app needs a web server, for example `spring-boot-starter-webmvc`. Then the settings, in `application.yaml`:
+
+```yaml
+modcron.bridge:
+  name: demo-shop                 # the name Modcron shows for this app
+  data-dir: data/bridge           # outbox, ids seen, keys: keep it across restarts and deploys
+  address: ws://host.docker.internal:8090/modcron-bridge   # where Modcron reaches the app (see below)
+```
+
+- `address` is put into the pairing codes your app makes, so it must be the address *Modcron* can reach. When Modcron
+  runs in Docker on the same machine (section 4), that is `host.docker.internal`, not `localhost`. Behind a proxy with
+  TLS it is `wss://your.domain/modcron-bridge`.
+- `path` is where the app listens; the default is `/modcron-bridge`.
+- Other settings: `admin-path` (`/admin/modcron-bridge`), `pair-with`, `max-message-bytes` (64 MiB),
+  `window-bytes` (4 MiB), `outbox.max-messages` (10,000), `outbox.max-bytes` (100 MiB).
+
+The pairing page (section 4.5) refuses everyone until you say who may use it. Declare a bean that checks your own
+admin login. For a first try on your own machine, this lets only a browser on that machine in:
+
+```java
+@Bean
+ModcronBridgeAdmin bridgeAdmin() {
+  return request -> "127.0.0.1".equals(request.getRemoteAddr()) || "0:0:0:0:0:0:0:1".equals(request.getRemoteAddr());
+}
+```
+
+## 3. Events, handlers and calls in your code
+
+**An event** your app sends: a record, named once.
+
+```java
+@BridgeEvent(name = "order-placed", description = "A customer placed an order")
+public record OrderPlaced(String orderId, String email, int totalCents) {}
+
+bridge.send(new OrderPlaced(id, email, cents));   // inject Bridge; on disk when send returns
+```
+
+**A handler** Modcron calls: a method on any bean. Its return value is the answer; `void` for Bridge Out.
+
+```java
+@Component
+public class Greetings {
+  public record GreetRequest(String name) {}
+  public record Greeting(String text) {}
+
+  @BridgeHandler(name = "greet", description = "Answers with a greeting for a name")
+  public Greeting greet(GreetRequest request, BridgeContext context) {
+    if (request.name() == null || request.name().isBlank()) {
+      throw new IllegalArgumentException("a name is needed");   // goes back to the node's error output, in words
+    }
+    return new Greeting("Hello, " + request.name() + "!");
+  }
+}
+```
+
+A handler may see a message again after a crash, with the same `context.messageId()`: make it safe to repeat.
+
+**A call** your app makes, answered by a Bridge In flow in Modcron:
+
+```java
+public record StockQuestion(String sku) {}
+public record StockAnswer(String sku, int inStock) {}
+
+try {
+  StockAnswer a = bridge.call("check-stock", new StockQuestion(sku), Duration.ofSeconds(10), StockAnswer.class);
+} catch (BridgeOffline e) {        // Modcron is not connected now
+} catch (BridgeTimedOut e) {       // no answer in time
+} catch (BridgeRefused e) {        // Modcron said no; e.getMessage() says why
+}
+```
+
+`bridge.status()` tells you the state: `UNPAIRED`, `PAIRING`, `UP` or `DOWN`, with counts.
+
+## 4. The Modcron side, step by step
+
+Every `curl` step here was run against the real `edge-ba04931` image, with an app built against the released 0.1.0.
+The UI steps follow the UI's and the plugin's own words but have not been clicked through yet: they are marked
+*(UI not yet checked)*. Do the steps in this order: the plugin before the service, and the deploy before pasting a code.
+
+### 4.1 Run Modcron
+
+```sh
+docker run -d --name modcron \
+  -p 8080:8080 -p 8081:8081 \
+  -v modcron-data:/data \
+  -e MODCRON_INSTALLATION_STATISTICS_NEVER=true \
+  --add-host=host.docker.internal:host-gateway \
+  ghcr.io/modcron/modcron:edge-ba04931
+```
+
+- Port **8080** is the UI and the Server API (`http://localhost:8080/api/v1`).
+- Port **8081** is the **flows port**. It is not needed for a bridge to an app, because Modcron dials out.
+- `MODCRON_INSTALLATION_STATISTICS_NEVER=true` turns off anonymous installation statistics.
+- `--add-host` lets Modcron reach your app on the host as `host.docker.internal`.
+
+Wait until `curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/v1/health` gives `200`. It starts in a few
+seconds.
+
+### 4.2 First sign-in: the key
+
+On its first start Modcron writes a whole-server **access key** with the **Configure** level (which may change and
+deploy flows) to `/data/first-access-key.txt`:
+
+```sh
+KEY=$(docker exec modcron cat /data/first-access-key.txt)
+API=http://localhost:8080/api/v1
+curl -s -H "Authorization: Bearer $KEY" $API/server
+```
+
+The answer says `"level": "configure"` and `"installationStatistics": {"sending": false}`.
+
+- **UI:** open `http://localhost:8080` and paste that key into **Access key**. *(UI not yet checked)*
+- Every `curl` below sends `-H "Authorization: Bearer $KEY" -H "Content-Type: application/json"`. To save typing:
+  `c() { curl -s -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" "$@"; }`
+
+### 4.3 Install the Bridge plugin from the catalogue
+
+The Bridge nodes come in a **plugin** listed in Modcron's **plugin catalogue**.
+
+- **UI:** the plugins panel, **From the plugin catalogue**, find **Bridge (beta)**, Install. *(UI not yet checked)*
+- **curl:** start the install, then follow its job until `done`:
+
+  ```sh
+  c -X POST -d '{}' $API/marketplace/modcron-nodes-bridge/install       # 202 {"id": "<job>", "state": "downloading", ...}
+  c $API/marketplace/jobs/<job>          # "state": "done", "message": "Bridge (beta) 0.1.2 is installed; its node types are in the palette now."
+  ```
+
+  Just after the first start the server may not have fetched the catalogue yet: the install answers 409, "There is no
+  plugin catalogue on this server yet: fetch it first". Fetch it with `c -X POST $API/marketplace/refresh` (or wait a
+  few seconds) and install again. `c $API/marketplace` lists what the catalogue has.
+
+### 4.4 A namespace and a Bridge pairing service
+
+A **namespace** groups your flows. A **service** holds settings that nodes share; a **Bridge pairing** service stands
+for one bridge. Because your app always listens, the pairing's role is **Connect**.
+
+- **UI:** Configure, add a namespace `shop`; in its **Services…**, add a **Bridge pairing** named `demo-shop`, role
+  **Connect**. *(UI not yet checked)*
+- **curl:**
+
+  ```sh
+  c -X POST -d '{"id": "shop", "name": "shop", "variables": {}}' $API/draft/namespaces
+  c -X PUT -d '{"type": "bridge-pairing", "settings": {"role": "CONNECT"}}' $API/draft/services/shop/demo-shop
+  ```
+
+  Before the plugin is installed this is refused: "Service type 'bridge-pairing' is not installed: install plugin
+  'Bridge (beta)' (modcron-nodes-bridge), which carries it". The service is in the draft until the deploy (4.7).
+
+### 4.5 Pair: who makes the code, who pastes it
+
+A code is valid 10 minutes and works once. Either side may make it.
+
+**Direction 1: the app makes the code, Modcron pastes it.**
+
+1. Start your app and open `http://localhost:8090/admin/modcron-bridge` on its machine. Press **Make a pairing code**,
+   then copy the code from the box (it starts with `mcb1:`). The page also shows the address in the code: check that
+   Modcron can reach it. The app's state is now `PAIRING`.
+2. Deploy the service and your flows first (4.6 and 4.7). Then paste the code into the `demo-shop` service's
+   **pairing code** field.
+   - **UI:** the service `demo-shop`, field **Pairing code**, save. *(UI not yet checked)*
+   - **curl:** (answers 204; no deploy needed for a secret)
+
+     ```sh
+     c -X PUT -d '{"value": "mcb1:..."}' $API/services/shop/demo-shop/secrets/pairingCode
+     ```
+
+Modcron then dials the address in the code, and within a second the app's state turns `UP`: `bridge.status()` shows
+`"otherSide": {"kind": "server", "name": "modcron", ...}` and, in `otherSideTakes`, the names your Bridge In nodes
+offer (`check-stock`, ...).
+
+**Direction 2: Modcron makes the code, the app takes it.**
+
+1. Give the pairing the app's address, because Modcron's code does not carry it:
+   `"settings": {"role": "CONNECT", "address": "ws://host.docker.internal:8090/modcron-bridge"}`.
+2. Have a deployed Bridge node use this pairing (any Bridge node will do; a Bridge Status node is handy), then make the
+   code on it. It needs a Configure key.
+   - **UI:** Operate, right-click the node › **Make pairing code**. It is shown once, only to you. *(UI not yet checked)*
+   - **curl:** the code is in `answer.text` (`answer.secret` is `true`: it is shown only in this answer):
+
+     ```sh
+     c -X POST -d '{}' $API/nodes/<bridge-node-id>/actions/make-pairing-code
+     # {"warnings": [], "answer": {"text": "mcb1:...", "secret": true}}
+     ```
+
+3. Start the app with `modcron.bridge.pair-with: mcb1:...` (a setting, or `--modcron.bridge.pair-with=...`). It is
+   taken once: leaving it set does no harm at the next start.
+
+To end a pairing: the node action **Unpair** in Modcron (`c -X POST -d '{}' $API/nodes/<bridge-node-id>/actions/unpair`),
+or a new code on either side. After Modcron unpairs, the app shows `DOWN` with the reason "not paired with this side:
+pair again".
+
+### 4.6 A minimal set of flows
+
+Three flows in namespace `shop`:
+
+- **Events in:** Bridge In (`order-placed`) → Debug.
+- **Modcron calls the app:** Manual → Bridge Call (`greet`) → Debug.
+- **The app calls Modcron:** Bridge In (`check-stock`) → JS Function, with the JS Function's output wired back to the
+  Bridge In's **reply connector**, so it answers the call.
+
+**UI:** Configure, the namespace's **New flow…**; drag the nodes from the palette, pick the pairing `demo-shop` and
+the name in each Bridge node, draw the lines. *(UI not yet checked)*
+
+**curl:** `PUT` each whole flow document:
+
+```sh
+c -X PUT -d '{"namespaceId": "shop", "name": "from-shop",
+ "nodes": [{"id": "orders-in", "name": "Orders in", "type": "bridge-in", "position": {"x": 0, "y": 0},
+            "config": {"pairing": "demo-shop", "name": "order-placed", "description": "Orders from the shop"}},
+           {"id": "orders-log", "name": "Log order", "type": "debug", "position": {"x": 300, "y": 0},
+            "config": {"path": "payload"}}],
+ "connections": [{"id": "c1", "from": {"nodeId": "orders-in", "output": "out"}, "to": {"nodeId": "orders-log"}}]}' \
+ $API/draft/flows/from-shop
+
+c -X PUT -d '{"namespaceId": "shop", "name": "to-shop",
+ "nodes": [{"id": "greet-start", "name": "Start", "type": "manual", "position": {"x": 0, "y": 0}},
+           {"id": "greet-call", "name": "Greet", "type": "bridge-call", "position": {"x": 300, "y": 0},
+            "config": {"pairing": "demo-shop", "to": "greet", "timeLimit": "10s"}},
+           {"id": "greet-log", "name": "Log answer", "type": "debug", "position": {"x": 600, "y": 0},
+            "config": {"path": "payload"}}],
+ "connections": [{"id": "c2", "from": {"nodeId": "greet-start", "output": "out"}, "to": {"nodeId": "greet-call"}},
+                 {"id": "c3", "from": {"nodeId": "greet-call", "output": "out"}, "to": {"nodeId": "greet-log"}}]}' \
+ $API/draft/flows/to-shop
+
+c -X PUT -d '{"namespaceId": "shop", "name": "stock",
+ "nodes": [{"id": "stock-in", "name": "Stock question", "type": "bridge-in", "position": {"x": 0, "y": 0},
+            "config": {"pairing": "demo-shop", "name": "check-stock", "description": "How many of a SKU are in stock"}},
+           {"id": "stock-answer", "name": "Answer", "type": "js-function", "position": {"x": 300, "y": 0},
+            "config": {"code": "return Object.assign({}, message, {payload: {sku: message.payload.sku, inStock: 7}});"}}],
+ "connections": [{"id": "c5", "from": {"nodeId": "stock-in", "output": "out"}, "to": {"nodeId": "stock-answer"}}],
+ "replyConnections": [{"id": "r1", "from": {"nodeId": "stock-answer", "output": "out"},
+                       "to": {"nodeId": "stock-in", "input": "reply"}}]}' \
+ $API/draft/flows/stock
+```
+
+Each answer carries the flow's `revision`. To change an existing flow, `PUT` it again with the header
+`If-Match: <revision>`.
+
+The check warns on an event's Bridge In: "Nothing is connected to the reply connector: a message sent to
+'order-placed' is taken, but a call to it gets 'no answer…'". For an event this is harmless: events are not calls.
+
+### 4.7 Check and deploy
+
+- **UI:** Configure, Check (Ctrl+Shift+K deploys, asking first). *(UI not yet checked)*
+- **curl:**
+
+  ```sh
+  c -X POST -d '{"namespaceIds": ["shop"]}' $API/draft/check     # {"ok": true, "problems": [the warning above]}
+  c -X POST -d '{"namespaceIds": ["shop"]}' $API/draft/deploy    # {"version": 2, "started": [...], ...}
+  ```
+
+Always name your namespace in a deploy. If you work for a person, ask them before you deploy.
+
+## 5. See it work
+
+- **Events:** make your app call `bridge.send` (say, place an order). Then `c "$API/status?flowId=from-shop"` shows the
+  Debug node's `handled` count, and `c "$API/log?flowId=from-shop&limit=5"` the payloads:
+  `payload = {"orderId":"…","email":"a@example.com","totalCents":1999}`.
+- **Modcron calls the app:** `c -X POST -d '{"payload": {"name": "Ada"}}' $API/nodes/greet-start/trigger`, then
+  `c "$API/log?flowId=to-shop&limit=5"` shows `payload = {"text":"Hello, Ada!"}`. With an empty name the handler
+  throws, and the message leaves Bridge Call by its error output with `"what": "a name is needed"`.
+- **The app calls Modcron:** call `bridge.call("check-stock", ...)` in the app; it returns `{"sku": "ABC-1",
+  "inStock": 7}`.
+- **State:** `bridge.status()` in the app; in Modcron, a Bridge Status node sends `{state: "up"|"down", ...}` on every
+  change, and Operate shows the pairing's nodes.
+
+## 6. What the errors mean
+
+- **`BridgeOffline`** (`bridge.call`): Modcron is not connected now, or not paired yet. Events are not affected: they
+  wait in the outbox.
+- **`BridgeTimedOut`** (`bridge.call`): no answer within your time limit. If Modcron had not yet taken the call, it is
+  withdrawn and never handed on late. **Also when the flow behind the Bridge In fails** (a node throws and the message
+  never reaches the reply connector): the app gets "taken by modcron, but no answer within 10 s", not Modcron's error
+  words. Handle errors in the flow and answer through the reply connector if the app must know.
+- **`BridgeRefused`** (`bridge.call`, and in a handler's error words): Modcron said no. Nothing takes that name, the
+  message is too large, or the flow failed. The message says which, in words.
+- **`BridgeOutboxFull`** (`bridge.send`): the outbox is full (10,000 events or 100 MiB by default) because Modcron has
+  been away a long time. The event was not taken.
+- **Pairing refused:** a code that is damaged or not a code is refused in words on the side that pastes it (the app
+  logs "modcron.bridge.pair-with not taken: this is not a Modcron Bridge pairing code"). A code already used is
+  accepted when pasted in Modcron, but the connection is then refused: a Bridge Status node of that pairing says
+  `"state": "down", "reason": "not paired with this side: pair again"`. Make a new code.
+- **Version mismatch:** each side says which bridge protocol it speaks; a mismatch is refused in words naming the side
+  to update. Update the older one. (Proven in the library's tests; not yet seen against a real server, where both sides
+  speak the same version today.)
+- **A handler that throws:** its words leave Modcron's Bridge Call (or Bridge Out) by the **error output**.
+
+## 7. What survives a restart
+
+- **App:** its keys, its pairing, its outbox of unsent events and the ids of messages it took (24 hours), all in
+  `data-dir`. Keep that folder across restarts and redeploys; losing it means pairing again and losing unsent events.
+- **Modcron:** the pairing, flows, and messages waiting in Bridge Out and Bridge Call inboxes, all in its `/data` volume.
+- After either side restarts, the bridge comes back by itself. Events sent meanwhile arrive once each, in order per
+  name. (Tried: Modcron stopped, two events sent, the app restarted while Modcron was still down, Modcron started:
+  both events arrived, once each, within seconds.)
+- `modcron.bridge.pair-with` may stay set: at the next start the same code is not taken again and the app stays
+  paired.
+- A call in flight when the connection drops fails (`BridgeOffline` or `BridgeTimedOut`). Calls are never queued.
+
+## 8. Limits, and what is untested
+
+- **Limits:** a message is at most 64 MiB, attachments included; its JSON part at most 16 MiB. A side may have at most
+  4 MiB unacknowledged towards the other. The outbox holds 10,000 events or 100 MiB. The ids of messages taken are kept
+  24 hours, about 82 bytes each in heap.
+- **Tried:** every `curl` step of this guide, on one machine, against the real `edge-ba04931` image with the Bridge
+  plugin 0.1.2 from the catalogue and an app built against the released 0.1.0; the library's own tests, against a
+  stand-in Modcron; the protocol between two real Modcron servers through the Bridge plugin.
+- **Untried:** the UI steps; the `docker run` line as written (the image was run with an equivalent runner on host
+  networking, so `host.docker.internal` was not needed); a bridge across two machines or the internet; a TLS proxy in front of the app;
+  outages longer than a minute against a real server; attachments against a real server. The Bridge plugin is a beta.
