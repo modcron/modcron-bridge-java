@@ -18,8 +18,9 @@ server by one paired, encrypted, reliable connection: a **bridge**.
 - The app **declares the events it sends** and **the calls it accepts**, and may **make calls** of its own.
 - It **pairs once** with a Modcron server. From then on its events and calls show up in Modcron's Bridge nodes by
   name, with their descriptions, and Modcron's flows reach the app's calls the same way.
-- **Every message is delivered once.** Events wait in an outbox on disk until Modcron acknowledges them, through
-  restarts and through a day or more offline; the receiving side drops a repeat by its id.
+- **Every message is delivered at most once.** Events wait in an outbox on disk until Modcron acknowledges them, through
+  restarts and through a day or more offline; the receiving side drops a repeat by its id. An event Modcron refuses, or
+  one still unacknowledged 24 hours after it was first sent, is given up, and the app is told (`BridgeListener.givenUp`).
 - The app only listens (one WebSocket path on its own port); Modcron dials out. So a Modcron behind a firewall
   reaches an app in the cloud, with no inbound route to Modcron needed.
 

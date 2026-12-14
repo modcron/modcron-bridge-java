@@ -17,7 +17,8 @@ its own guide for agents at `http://<modcron>:8080/AGENTS.md`, with no key neede
   **pairing**: one side makes a **pairing code**, the other pastes it.
 - Your app then shows up in Modcron's Bridge nodes by name: its events arrive at **Bridge In**, Modcron reaches your
   handlers with **Bridge Call** and **Bridge Out**, and your app's own calls are answered by a Bridge In flow.
-- Every message is delivered once: events wait on disk until Modcron has them, through restarts and outages.
+- Every message is delivered at most once. An event waits on disk until Modcron has it, through restarts and outages,
+  unless Modcron refuses it or it has gone unacknowledged 24 hours after it was first sent (section 6).
 
 Your app only listens (one WebSocket path on its own port). Modcron always dials out to it.
 
@@ -439,8 +440,9 @@ c -X PUT -d '{"namespaceId": "shop", "name": "stock",
 Each answer carries the flow's `revision`. To change an existing flow, `PUT` it again with the header
 `If-Match: <revision>`.
 
-The check warns on an event's Bridge In: "Nothing is connected to the reply connector: a message sent to
-'order-placed' is taken, but a call to it gets 'no answer…'". For an event this is harmless: events are not calls.
+The check warns on an event's Bridge In, in these words: "Nothing is connected to the reply connector: a message sent
+to 'order-placed' is taken, but a call to it gets 'no answer: nothing is connected to reply'." For an event this is
+harmless: events are not calls.
 
 ### 4.7 Check and deploy
 
@@ -471,8 +473,8 @@ The ids here (`from-shop`, `greet-start`, …) are the ones you chose in the flo
 
 ## 6. What the errors mean
 
-- **`BridgeOffline`** (`bridge.call`): Modcron is not connected now, or not paired yet. Events are not affected: they
-  wait in the outbox.
+- **`BridgeOffline`** (`bridge.call`): Modcron is not connected now, or not paired yet. Events sent meanwhile are not
+  affected: they wait in the outbox.
 - **`BridgeTimedOut`** (`bridge.call`): no answer within your time limit. If Modcron had not yet taken the call, it is
   withdrawn and never handed on late. **Also when the flow behind the Bridge In fails** (a node throws and the message
   never reaches the reply connector): the app gets "taken by modcron, but no answer within 10 s", not Modcron's error
@@ -489,14 +491,27 @@ The ids here (`from-shop`, `greet-start`, …) are the ones you chose in the flo
   to update. Update the older one. (Proven in the library's tests; not yet seen against a real server, where both sides
   speak the same version today.)
 - **A handler that throws:** its words leave Modcron's Bridge Call (or Bridge Out) by the **error output**.
+- **An event given up:** `bridge.send` has returned, so the event is on disk, but it is struck off the outbox without
+  being taken in two cases:
+  - Modcron refused it (an answer other than taken, repeat, busy or unknown name: say, too large);
+  - it was first sent 24 hours ago and is still not acknowledged ("it may have been delivered"). This includes an event
+    whose name no Bridge In takes: it is held back, waiting for that name, and its 24 hours run from its first sending.
+    A misspelt event name, or a Bridge In you forgot to deploy, is the usual cause.
+
+  An event never sent at all, because the bridge was down, waits however long. The starter logs each one given up as a
+  WARNING, `modcron bridge: <id> to '<name>' given up: <words>`. To act on it, add a listener:
+  `bridge.addListener(new BridgeListener() { public void givenUp(UUID id, String name, String words) { ... } })`
+  (`com.modcron.bridge.BridgeListener`).
 
 ## 7. What survives a restart
 
 - **App:** its keys, its pairing, its outbox of unsent events and the ids of messages it took (24 hours), all in
   `data-dir`. Keep that folder across restarts and redeploys; losing it means pairing again and losing unsent events.
-- **Modcron:** the pairing, flows, and messages waiting in Bridge Out and Bridge Call inboxes, all in its `/data` volume.
+- **Modcron:** the pairing and flows, in its `/data` volume; and the messages waiting in Bridge Out and Bridge Call
+  inboxes after a soft stop (`docker stop`). After a crash, they are kept only on a node with the engine setting
+  *Keep waiting messages on disk*.
 - After either side restarts, the bridge comes back by itself. Events sent meanwhile arrive once each, in order per
-  name. (Tried: Modcron stopped, two events sent, the app restarted while Modcron was still down, Modcron started:
+  name, within the 24 hours of section 6. (Tried: Modcron stopped, two events sent, the app restarted while Modcron was still down, Modcron started:
   both events arrived, once each, within seconds.)
 - `modcron.bridge.pair-with` may stay set: at the next start the same code is not taken again and the app stays
   paired.
