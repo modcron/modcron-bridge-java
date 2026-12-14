@@ -24,9 +24,12 @@ Your app only listens (one WebSocket path on its own port). Modcron always dials
 
 ## 2. Add the starter to your app
 
-**Versions:** Java 21 or newer, and **Spring Boot 4.0 or later**. Covered: Spring Boot 4.0.0 (the oldest versions
-the library's build checks against), and 4.1.3 and 4.2.0 tried with apps. Use the starter 0.1.1 or later: 0.1.0 failed
-on Spring Boot 4.0.x.
+**Versions:** Java 21 or newer, and **Spring Boot 4.0 or later** (checked down to 4.0.0 / Jackson 3.0.0 by the build;
+4.1.3 and 4.2.0 also tried with apps). Use the starter 0.1.1 or later: 0.1.0 failed on Spring Boot 4.0.x.
+**Spring Boot 3.x is not supported:** the library is built on Jackson 3 (`tools.jackson`) and Spring Boot 4's modules
+(such as its health and WebSocket modules), which 3.x doesn't have. On Spring Boot 3, only the plain library (section
+"Without Spring" in the README: Java 21 and Jackson 3, which can sit beside a 3.x app's Jackson 2) could be wired by
+hand; that is untried.
 
 The library is in Modcron's Maven repository, `https://repo.luumo.ai/releases`, which needs no login. A complete
 `pom.xml`:

@@ -27,7 +27,9 @@ server by one paired, encrypted, reliable connection: a **bridge**.
 
 ## In a Spring Boot app
 
-Add the starter (from `https://repo.luumo.ai/releases`; Java 21 or newer, Spring Boot 4.0 or later):
+Add the starter (from `https://repo.luumo.ai/releases`). It needs Java 21 or newer and Spring Boot 4.0 or later
+(checked down to 4.0.0 / Jackson 3.0.0 by the build). **Spring Boot 3.x is not supported:** the library is built on
+Jackson 3 (`tools.jackson`) and Spring Boot 4's modules, which 3.x doesn't have.
 
 ```xml
 <dependency>
