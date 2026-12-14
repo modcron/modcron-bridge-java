@@ -7,9 +7,10 @@ How far it has been tried:
 
 - **Server to server:** the protocol module is proven between two real Modcron servers, through Modcron's Bridge
   plugin, which is built on it.
-- **App to server:** apps written from HOWTO-AGENTS.md against the released 0.1.0 paired with a real Modcron server
-  (edge image, Bridge plugin 0.1.2 from the catalogue) on one machine: events in, calls both ways, Modcron stopped and
-  the app restarted meanwhile with nothing lost or doubled. Not yet tried: two machines, a TLS proxy, a day offline,
+- **App to server:** apps written from HOWTO-AGENTS.md against the released 0.1.0 and 0.1.1 (0.1.1 also on Spring Boot
+  4.0.0 with Jackson 3.0.2) paired with a real Modcron server (edge image, Bridge plugin 0.1.2 from the catalogue) on
+  one machine: events in, calls both ways, Modcron stopped and the app restarted meanwhile with nothing lost or
+  doubled. Not yet tried: two machines, a TLS proxy, a day offline,
   the UI steps.
 
 A small Java library, with a Spring Boot starter on top, that joins a web app to a [Modcron](https://modcron.com)

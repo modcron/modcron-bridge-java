@@ -231,7 +231,8 @@ Build and start it: `mvn package`, then `java -jar target/shop-1.0.0.jar`. `curl
 
 ## 4. The Modcron side, step by step
 
-Every `curl` step here was run against the real `edge-ba04931` image, with an app built against the released 0.1.0.
+Every `curl` step here was run against the real `edge-ba04931` image, with apps built against the released 0.1.0 and
+0.1.1 (0.1.1 also on Spring Boot 4.0.0 with Jackson 3.0.2).
 The UI steps follow the UI's and the plugin's own words but have not been clicked through yet: they are marked
 *(UI not yet checked)*. Do the steps in this order: the plugin before the service, and the pairing code pasted **before** the deploy.
 
@@ -255,11 +256,12 @@ docker run -d --name modcron \
 Wait until `curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/v1/health` gives `200`. It starts in a few
 seconds.
 
-**Another container runner:** give it the same settings: the image's entrypoint `/opt/modcron/entrypoint.sh`, run as
-the image's user (uid 10001); a folder mounted at `/data` that uid 10001 can write (with a user-namespaced runner this
-may already be so; otherwise `chown -R 10001:10001 <folder>`; the entrypoint says so in words if it cannot write);
-`MODCRON_INSTALLATION_STATISTICS_NEVER=true`; and, if you want no example flows, `MODCRON_EXAMPLES=false`. The key file
-of 4.2 is then in that folder on your machine: `<folder>/first-access-key.txt`.
+**Another container runner:** give it the same settings. There is deliberately no complete command here, because it
+depends on the runner. The image's entrypoint is `/opt/modcron/entrypoint.sh`, run as the image's user (uid 10001). Mount
+a folder at `/data` that uid 10001 can write: with a user-namespaced runner this may already be so; if the folder isn't
+writable by uid 10001, make it so (as its owner, or with your runner's user mapping). The entrypoint says so in words
+if it cannot write. Set `MODCRON_INSTALLATION_STATISTICS_NEVER=true`, and, if you want no example flows,
+`MODCRON_EXAMPLES=false`. The key file of 4.2 is then in that folder on your machine: `<folder>/first-access-key.txt`.
 
 **Stopping it:** `docker stop modcron` (a soft stop: it finishes and saves what it holds). With another runner, use its
 own stop command, or end the server by its process id: `ps -eo pid,args | grep "[m]odcron-server.jar"` shows it, then
@@ -523,7 +525,8 @@ The ids here (`from-shop`, `greet-start`, …) are the ones you chose in the flo
   4 MiB unacknowledged towards the other. The outbox holds 10,000 events or 100 MiB. The ids of messages taken are kept
   24 hours, about 82 bytes each in heap.
 - **Tried:** every `curl` step of this guide, on one machine, against the real `edge-ba04931` image with the Bridge
-  plugin 0.1.2 from the catalogue and an app built against the released 0.1.0; the library's own tests, against a
+  plugin 0.1.2 from the catalogue and apps built against the released 0.1.0 and 0.1.1 (0.1.1 also on Spring Boot
+  4.0.0 with Jackson 3.0.2); the library's own tests, against a
   stand-in Modcron; the protocol between two real Modcron servers through the Bridge plugin.
 - **Untried:** the UI steps; the `docker run` line as written (the image was run with an equivalent runner on host
   networking, so `host.docker.internal` was not needed); a bridge across two machines or the internet; a TLS proxy in front of the app;
