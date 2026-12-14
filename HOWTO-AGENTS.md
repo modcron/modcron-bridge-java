@@ -394,8 +394,8 @@ does not make it sooner. (Tried several times each way.)
    taken once: leaving it set does no harm at the next start.
 
 To end a pairing: the node action **Unpair** in Modcron (`c -X POST -d '{}' $API/nodes/<bridge-node-id>/actions/unpair`),
-or a new code on either side. After Modcron unpairs, the app shows `DOWN` with the reason "not paired with this side:
-pair again".
+or a new code on either side. After Modcron unpairs, the app shows `DOWN` with the reason "This side is not paired with
+'<modcron name>' (or with this one): pair again with a new code."
 
 ### 4.6 A minimal set of flows
 
@@ -489,9 +489,12 @@ The ids here (`from-shop`, `greet-start`, …) are the ones you chose in the flo
 - **`BridgeOutboxFull`** (`bridge.send`): the outbox is full (10,000 events or 100 MiB by default) because Modcron has
   been away a long time. The event was not taken.
 - **Pairing refused:** a code that is damaged or not a code is refused in words on the side that pastes it (the app
-  logs "modcron.bridge.pair-with not taken: this is not a Modcron Bridge pairing code"). A code already used is
-  accepted when pasted in Modcron, but the connection is then refused: a Bridge Status node of that pairing says
-  `"state": "down", "reason": "not paired with this side: pair again"`. Make a new code.
+  logs "modcron.bridge.pair-with not taken: this is not a Modcron Bridge pairing code"). A code already used or
+  expired is accepted when pasted in Modcron, but the connection is then refused, and Modcron says so: its pairing's
+  status line and a Bridge Status node say `"state": "down", "reason": "This pairing code was already used or has
+  expired (a code is valid for 10 minutes, once): make a new one on '<app name>' and paste it again."`. Make a new
+  code. In the other direction (Modcron makes the code, the app pastes it), the app's status reason, pairing page and
+  health say the same, naming Modcron's side.
 - **Version mismatch:** each side says which bridge protocol it speaks; a mismatch is refused in words naming the side
   to update. Update the older one. (Proven in the library's tests; not yet seen against a real server, where both sides
   speak the same version today.)

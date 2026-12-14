@@ -38,12 +38,20 @@ Pasting a code does the same on the paster's side.
 **First connection:** the handshake below runs with no pinned key. Right after it, the paster checks the other's
 static key against `fingerprint` and closes if it differs; then the paster sends its `hello` carrying the `token`.
 The maker sends nothing before that `hello`; it checks the token (unspent, not expired) and, if it is wrong, sends
-`bye` with words ("this pairing code was used or has expired: make a new one") and closes. Otherwise both pin the
+`bye` with words (the words below) and closes. Otherwise both pin the
 other's static public key, the token is spent, and the maker sends its `hello`.
 
 **Later connections:** each side checks the other's static key equals the pinned one. A key that is not pinned is
-refused: the side sends `bye` with words ("not paired with this side: pair again") and closes. Both send `hello` at
+refused: the side sends `bye` with words ("This side is not paired with '<name>' (or with this one): pair again with a new code.") and closes. Both send `hello` at
 once.
+
+**Refusing a code.** A refusal is a `bye` with its `reason` in words; no frame or field is added. A maker that spent a
+code (or let it run out) remembers a digest of its token for 24 hours. It says the code "was already used or has
+expired" only when the token a stranger-looking key brings in its `hello` matches that digest; with any other token it
+says the code is not one it knows (made on another side, or this side was reset), and with no token, that this side is
+not paired with the side named in the `hello`. To
+tell them apart, a side that holds such a digest waits at most 5 seconds for the `hello` of a key it does not know,
+and changes nothing meanwhile. A side with no spent code refuses at once, as before.
 
 **Unpairing** on either side forgets the keys. The other side's next connection is then refused as above.
 

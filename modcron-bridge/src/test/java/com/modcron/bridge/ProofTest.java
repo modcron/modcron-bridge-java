@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.modcron.bridge.protocol.Frame;
+import com.modcron.bridge.protocol.pairing.PairingWords;
 import com.modcron.bridge.protocol.session.Timing;
 import com.modcron.bridge.standin.MemoryWire;
 import com.modcron.bridge.standin.StandInModcron;
@@ -34,6 +35,11 @@ import tools.jackson.databind.JsonNode;
 
 /** The library's proofs besides the 100,000-message run: each behaviour the design promises, shown once. */
 class ProofTest {
+  private static final String USED_BY_APP = "This pairing code was already used or has expired (a code is valid for 10 minutes, "
+      + "once): make a new one on 'test-app' and paste it again.";
+  private static final String USED_BY_MODCRON = "This pairing code was already used or has expired (a code is valid for "
+      + "10 minutes, once): make a new one on 'modcron-1' and paste it again.";
+
   @BridgeEvent(name = "signup", description = "A visitor signed up")
   record Signup(int seq, String email) {}
 
@@ -561,10 +567,44 @@ class ProofTest {
   }
 
   @Test
+  void aUsedCodePastedInAnotherModcronIsRefusedInWordsAndTheTrustStays() throws Exception {
+    app = appBuilder().build();
+    String code = app.newPairingCode(URI.create("ws://localhost/modcron-bridge")).text();
+    modcron = standIn(settings());
+    modcron.paste(code);
+    modcron.start();
+    modcron.awaitUp(Duration.ofSeconds(5));
+    awaitTrue(() -> app.status().isUp());
+    StandInModcron second = new StandInModcron(
+        StandInModcron.Settings.of("modcron-2", dir.resolve("modcron2")).clock(clock), new MemoryWire(() -> app, 20),
+        flows);
+    try {
+      second.paste(code);
+      second.start();
+      awaitTrue(() -> second.closeReasons().contains(USED_BY_APP));
+      assertThat(app.status().isUp()).isTrue();
+    } finally {
+      second.close();
+    }
+  }
+
+  @Test
+  void aCodeMadeInModcronThatRanOutIsRefusedInWordsAndShownAsTheAppsReason() throws Exception {
+    app = appBuilder().build();
+    modcron = standIn(settings());
+    String code = modcron.makeCode().text();
+    app.pairWith(code);
+    clock.advance(Duration.ofMinutes(11));
+    modcron.start();
+    awaitTrue(() -> USED_BY_MODCRON.equals(app.status().reason()));
+    assertThat(app.status().state()).isEqualTo(BridgeStatus.State.PAIRING);
+  }
+
+  @Test
   void anUnpairedKeyIsRefusedInWordsAndACodeMadeInModcronPairsToo() throws Exception {
     pairAndStart(settings());
     app.unpair();
-    awaitTrue(() -> modcron.closeReasons().contains("not paired with this side: pair again"));
+    awaitTrue(() -> modcron.closeReasons().contains(PairingWords.NOT_PAIRED));
     assertThat(app.status().state()).isEqualTo(BridgeStatus.State.UNPAIRED);
 
     app.pairWith(modcron.makeCode().text());

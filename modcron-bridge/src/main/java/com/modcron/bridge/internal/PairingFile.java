@@ -5,6 +5,8 @@ import com.modcron.bridge.protocol.FrameCodec;
 import com.modcron.bridge.protocol.noise.X25519KeyPair;
 import com.modcron.bridge.protocol.pairing.Fingerprint;
 import com.modcron.bridge.protocol.pairing.PairingCode;
+import com.modcron.bridge.protocol.pairing.PairingWords;
+import com.modcron.bridge.protocol.pairing.SpentCode;
 import com.modcron.bridge.protocol.session.Pairing;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -45,6 +47,7 @@ public final class PairingFile implements Pairing {
   private PairingCode made;
   private PairingCode pasted;
   private String lastPastedToken;
+  private SpentCode spent;
 
   private PairingFile(Path file, String name, Clock clock, SecureRandom random) {
     this.file = file;
@@ -84,6 +87,9 @@ public final class PairingFile implements Pairing {
       made = json.hasNonNull("made") ? PairingCode.parse(json.get("made").asString()) : null;
       pasted = json.hasNonNull("pasted") ? PairingCode.parse(json.get("pasted").asString()) : null;
       lastPastedToken = json.path("lastPastedToken").asString(null);
+      spent = json.hasNonNull("spentDigest")
+          ? new SpentCode(json.get("spentDigest").asString(), java.time.Instant.parse(json.get("spentAt").asString()))
+          : null;
     } catch (IOException e) {
       throw new UncheckedIOException("cannot read " + file, e);
     }
@@ -106,6 +112,10 @@ public final class PairingFile implements Pairing {
     }
     if (lastPastedToken != null) {
       json.put("lastPastedToken", lastPastedToken);
+    }
+    if (spent != null) {
+      json.put("spentDigest", spent.digest());
+      json.put("spentAt", spent.at().toString());
     }
     try {
       Files.createDirectories(file.getParent());
@@ -213,14 +223,32 @@ public final class PairingFile implements Pairing {
     if (made != null) {
       return new Verdict.Make();
     }
-    return new Verdict.Refuse("not paired with this side: pair again");
+    // with a code to tell apart (one spent) it waits a moment for the hello; with none it refuses at once
+    return spent != null && spent.isKept(clock.instant()) 
+        ? new Verdict.Ask() : new Verdict.Refuse(PairingWords.NOT_PAIRED);
+  }
+
+  @Override
+  public synchronized String refuseUnknown(byte[] otherStaticKey, Hello otherHello) {
+    String token = otherHello.token();
+    if (token == null) {
+      return PairingWords.notPaired(otherHello.name());
+    }
+    if (spent != null && spent.matches(token, clock.instant())) {
+      return PairingWords.usedOrExpired(name);
+    }
+    return PairingWords.notIssuedHere(name);
   }
 
   @Override
   public synchronized String acceptToken(byte[] otherStaticKey, Hello otherHello) {
-    if (made == null || made.isExpired(clock.instant()) || !made.tokenMatches(otherHello.token())) {
-      return "this pairing code was used or has expired: make a new one";
+    if (made == null || !made.tokenMatches(otherHello.token())) {
+      return refuseUnknown(otherStaticKey, otherHello);
     }
+    if (made.isExpired(clock.instant())) {
+      return PairingWords.usedOrExpired(name);
+    }
+    spent = SpentCode.of(made, clock.instant());
     made = null;
     pinned = otherStaticKey.clone();
     otherName = otherHello.name();

@@ -19,7 +19,8 @@ ended by **unpairing** on either side, which drops the keys.
 _Avoid_: registration, binding
 
 **Pairing code** — A short text made by one side and pasted into the other once: the address to connect to, a
-one-time token and the maker's key fingerprint. Valid 10 minutes, usable once.
+one-time token and the maker's key fingerprint. Valid 10 minutes, usable once. A code
+that has been used or has run out is refused in words, on the side that pasted it: already used or expired.
 _Avoid_: invite, token (the token is one part of it)
 
 **Pairing page** — The app's small admin page that shows the bridge's state and makes a pairing code. Open only to

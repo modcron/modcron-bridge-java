@@ -7,6 +7,8 @@ import com.modcron.bridge.protocol.Frame;
 import com.modcron.bridge.protocol.Frame.Hello;
 import com.modcron.bridge.protocol.Frame.Kind;
 import com.modcron.bridge.protocol.Frame.Withdraw;
+import com.modcron.bridge.protocol.pairing.PairingCode;
+import com.modcron.bridge.protocol.pairing.PairingWords;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.security.SecureRandom;
@@ -165,7 +167,55 @@ class SessionTest {
     MemoryPairing intruder = new MemoryPairing("intruder");
     intruder.paste(code);
     Pair again = connect(intruder, hello("intruder", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
-    assertThat(again.connectingSide().closed.get(5, TimeUnit.SECONDS)).isEqualTo("not paired with this side: pair again");
+    assertThat(again.connectingSide().closed.get(5, TimeUnit.SECONDS))
+        .isEqualTo(PairingWords.usedOrExpired("investor-site"));
+    assertThat(app.isPaired()).isTrue();
+  }
+
+  @Test
+  void aStrangersTokenIsNotSaidToBeUsed() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    var code = app.make(null);
+    server.paste(code);
+    connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1))
+        .listeningSide().opened.get(5, TimeUnit.SECONDS);
+    MemoryPairing stranger = new MemoryPairing("stranger");
+    stranger.paste(new PairingCode(code.address(), "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", code.fingerprint(),
+        code.name(), code.expires()));
+    Pair pair = connect(stranger, hello("stranger", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
+    assertThat(pair.connectingSide().closed.get(5, TimeUnit.SECONDS))
+        .isEqualTo(PairingWords.notIssuedHere("investor-site"));
+    assertThat(app.isPaired()).isTrue();
+  }
+
+  @Test
+  void aSpentCodeIsForgottenAfterADay() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    var code = app.make(null);
+    server.paste(code);
+    connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1))
+        .listeningSide().opened.get(5, TimeUnit.SECONDS);
+    app.now = app.now.plus(java.time.Duration.ofHours(25));
+    MemoryPairing again = new MemoryPairing("modcron-2");
+    again.paste(code);
+    Pair pair = connect(again, hello("modcron-2", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
+    assertThat(pair.connectingSide().closed.get(5, TimeUnit.SECONDS))
+        .isEqualTo(PairingWords.NOT_PAIRED);
+  }
+
+  @Test
+  void anUnknownKeyThatSaysNothingIsRefusedAfterAShortWait() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1))
+        .listeningSide().opened.get(5, TimeUnit.SECONDS);
+    MemoryPairing silent = new MemoryPairing("silent");
+    silent.make(null);
+    Pair pair = connect(silent, hello("silent", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
+    assertThat(pair.connectingSide().closed.get(5, TimeUnit.SECONDS)).isEqualTo(PairingWords.NOT_PAIRED);
   }
 
   @Test
@@ -176,7 +226,7 @@ class SessionTest {
     app.now = app.now.plusSeconds(601);
     Pair pair = connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
     assertThat(pair.connectingSide().closed.get(5, TimeUnit.SECONDS))
-        .isEqualTo("this pairing code was used or has expired: make a new one");
+        .isEqualTo(PairingWords.usedOrExpired("investor-site"));
     assertThat(app.isPaired()).isFalse();
   }
 
@@ -190,7 +240,7 @@ class SessionTest {
     app.unpair();
     Pair pair = connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
     assertThat(pair.connectingSide().closed.get(5, TimeUnit.SECONDS))
-        .isEqualTo("not paired with this side: pair again");
+        .isEqualTo(PairingWords.notPaired("modcron-1"));
     assertThat(pair.listeningSide().opened).isNotDone();
   }
 

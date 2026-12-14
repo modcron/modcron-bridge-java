@@ -30,6 +30,18 @@ public interface Pairing {
   String acceptToken(byte[] otherStaticKey, Hello otherHello);
 
   /**
+   * As a side with no open code, after an unknown key's {@code hello} ({@link Verdict.Ask}): the words for the
+   * refusal. Changes nothing, so a stranger's knock never unpairs. It says a code was used or expired only when the
+   * token is that of the last code this side spent or let run out; with another token it says so; with none it is a
+   * side that thinks it is paired.
+   *
+   * @param otherStaticKey the other side's public key
+   * @param otherHello the other side's {@code hello}
+   * @return the words, sent in a {@code bye}
+   */
+  String refuseUnknown(byte[] otherStaticKey, Hello otherHello);
+
+  /**
    * As paster, on a first connection: the maker has answered with its {@code hello}; pin its key, spend the code.
    *
    * @param otherStaticKey the maker's public key
@@ -51,6 +63,12 @@ public interface Pairing {
 
     /** This side made a code and holds it open: wait for the paster's {@code hello} with the token. */
     record Make() implements Verdict {}
+
+    /**
+     * An unknown key and no open code: wait a few seconds for its {@code hello}, then refuse with
+     * {@link Pairing#refuseUnknown}.
+     */
+    record Ask() implements Verdict {}
 
     /**
      * Not this key: say so and close.

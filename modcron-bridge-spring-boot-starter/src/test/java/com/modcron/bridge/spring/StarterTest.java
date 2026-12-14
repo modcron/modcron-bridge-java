@@ -8,6 +8,7 @@ import com.modcron.bridge.BridgeHandler;
 import com.modcron.bridge.BridgeRefused;
 import com.modcron.bridge.BridgeStatus;
 import com.modcron.bridge.protocol.Frame;
+import com.modcron.bridge.protocol.pairing.PairingWords;
 import com.modcron.bridge.spring.testapp.TestApp;
 import com.modcron.bridge.standin.ConnectorWire;
 import com.modcron.bridge.standin.StandInModcron;
@@ -159,7 +160,7 @@ class StarterTest {
     modcron.awaitUp(Duration.ofSeconds(10));
     app.bridge().unpair();
     try {
-      await(() -> modcron.closeReasons().contains("not paired with this side: pair again"));
+      await(() -> modcron.closeReasons().contains(PairingWords.NOT_PAIRED));
     } catch (AssertionError e) {
       throw new AssertionError("stand-in: " + modcron.closeReasons().stream().distinct().toList() + "; app: "
           + app.bridge().status().reason(), e);

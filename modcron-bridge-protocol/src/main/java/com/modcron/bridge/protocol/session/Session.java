@@ -10,9 +10,11 @@ import com.modcron.bridge.protocol.FrameCodec;
 import com.modcron.bridge.protocol.ProtocolViolation;
 import com.modcron.bridge.protocol.noise.NoiseHandshake;
 import com.modcron.bridge.protocol.noise.NoiseTransport;
+import com.modcron.bridge.protocol.pairing.PairingWords;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -41,6 +43,9 @@ public final class Session {
 
   private final boolean connecting;
   private final Link link;
+  /** How long an unknown key may take to say its {@code hello}: a stranger costs no more than a refused knock. */
+  private static final Duration ASK_LIMIT = Duration.ofSeconds(5);
+
   private final Pairing pairing;
   private final SessionListener listener;
   private final Hello ownHello;
@@ -61,6 +66,7 @@ public final class Session {
   private volatile Hello otherHello;
   private String byeReason;
   private volatile String closeReason;
+  private volatile long askedNanos;
 
   private Session(boolean connecting, Link link, Pairing pairing, SessionListener listener, Hello ownHello,
       Timing timing, ScheduledExecutorService scheduler, SecureRandom random) {
@@ -285,6 +291,7 @@ public final class Session {
         case Pairing.Verdict.Make make -> {
           // the paster speaks first
         }
+        case Pairing.Verdict.Ask ask -> askedNanos = System.nanoTime();
       }
     }
   }
@@ -326,6 +333,10 @@ public final class Session {
       return;
     }
     switch (verdict) {
+      case Pairing.Verdict.Ask ask -> {
+        close(pairing.refuseUnknown(otherStaticKey, hello));
+        return;
+      }
       case Pairing.Verdict.Make make -> {
         String words = pairing.acceptToken(otherStaticKey, hello);
         if (words != null) {
@@ -406,7 +417,9 @@ public final class Session {
     }
     long now = System.nanoTime();
     long gone = timing.goneAfter().toNanos();
-    if (state != State.OPEN && now - startedNanos > gone) {
+    if (askedNanos != 0 && state == State.HELLO && now - askedNanos > Math.min(gone / 2, ASK_LIMIT.toNanos())) {
+      close(PairingWords.NOT_PAIRED);
+    } else if (state != State.OPEN && now - startedNanos > gone) {
       finish("the handshake did not finish within " + seconds(timing.goneAfter()));
     } else if (now - lastReceivedNanos > gone) {
       finish("the other side is gone: nothing heard for " + seconds(timing.goneAfter()));

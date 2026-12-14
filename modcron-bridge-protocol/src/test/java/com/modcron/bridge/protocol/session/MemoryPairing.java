@@ -4,6 +4,8 @@ import com.modcron.bridge.protocol.Frame.Hello;
 import com.modcron.bridge.protocol.noise.X25519KeyPair;
 import com.modcron.bridge.protocol.pairing.Fingerprint;
 import com.modcron.bridge.protocol.pairing.PairingCode;
+import com.modcron.bridge.protocol.pairing.PairingWords;
+import com.modcron.bridge.protocol.pairing.SpentCode;
 import java.net.URI;
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -17,6 +19,7 @@ final class MemoryPairing implements Pairing {
   private byte[] pinned;
   private PairingCode made;
   private PairingCode pasted;
+  private SpentCode spent;
   Instant now = Instant.parse("2026-12-10T23:00:00Z");
 
   MemoryPairing(String name) {
@@ -64,14 +67,29 @@ final class MemoryPairing implements Pairing {
     if (made != null) {
       return new Verdict.Make();
     }
-    return new Verdict.Refuse("not paired with this side: pair again");
+    // with a code to tell apart (one spent) it waits a moment for the hello; with none it refuses at once
+    return spent != null && spent.isKept(now) 
+        ? new Verdict.Ask() : new Verdict.Refuse(PairingWords.NOT_PAIRED);
+  }
+
+  @Override
+  public synchronized String refuseUnknown(byte[] otherStaticKey, Hello otherHello) {
+    if (otherHello.token() == null) {
+      return PairingWords.notPaired(otherHello.name());
+    }
+    return spent != null && spent.matches(otherHello.token(), now) ? PairingWords.usedOrExpired(name)
+        : PairingWords.notIssuedHere(name);
   }
 
   @Override
   public synchronized String acceptToken(byte[] otherStaticKey, Hello otherHello) {
-    if (made == null || made.isExpired(now) || !made.tokenMatches(otherHello.token())) {
-      return "this pairing code was used or has expired: make a new one";
+    if (made == null || !made.tokenMatches(otherHello.token())) {
+      return refuseUnknown(otherStaticKey, otherHello);
     }
+    if (made.isExpired(now)) {
+      return PairingWords.usedOrExpired(name);
+    }
+    spent = SpentCode.of(made, now);
     made = null;
     pinned = otherStaticKey.clone();
     return null;
