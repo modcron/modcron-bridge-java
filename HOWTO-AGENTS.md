@@ -97,7 +97,7 @@ always the one you use:
 | Where Modcron runs | `address` |
 |---|---|
 | In Docker on the same machine, with `--add-host=host.docker.internal:host-gateway` (section 4.1) | `ws://host.docker.internal:8090/modcron-bridge` |
-| On the same machine without Docker, or in Docker with `--network host` | `ws://localhost:8090/modcron-bridge` |
+| Same machine, host network (any runner: no container, or Docker/Podman with `--network host`) | `ws://localhost:8090/modcron-bridge` |
 | Elsewhere, the app behind a proxy with TLS | `wss://shop.example.com/modcron-bridge` |
 
 Left out, it is worked out from the browser's request to the pairing page, which is right only when Modcron reaches
@@ -254,10 +254,15 @@ docker run -d --name modcron \
 Wait until `curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/v1/health` gives `200`. It starts in a few
 seconds.
 
-**Not using Docker** (Podman, buildah, Kubernetes…): run the image's entrypoint, `/opt/modcron/entrypoint.sh`, as the
-image's user (uid 10001), with a writable folder mounted at `/data` owned by uid 10001 (`chown -R 10001:10001
-<folder>`). The entrypoint says so in words if `/data` is not writable. The key file of 4.2 is then in that folder on
-your machine: `<folder>/first-access-key.txt`.
+**Another container runner:** give it the same settings: the image's entrypoint `/opt/modcron/entrypoint.sh`, run as
+the image's user (uid 10001); a folder mounted at `/data` that uid 10001 can write (with a user-namespaced runner this
+may already be so; otherwise `chown -R 10001:10001 <folder>`; the entrypoint says so in words if it cannot write);
+`MODCRON_INSTALLATION_STATISTICS_NEVER=true`; and, if you want no example flows, `MODCRON_EXAMPLES=false`. The key file
+of 4.2 is then in that folder on your machine: `<folder>/first-access-key.txt`.
+
+**Stopping it:** `docker stop modcron` (a soft stop: it finishes and saves what it holds). With another runner, use its
+own stop command, or end the server by its process id: `ps -eo pid,args | grep "[m]odcron-server.jar"` shows it, then
+`kill <pid>`. Do not use `pkill -f modcron`: its pattern also matches your own shell's command line and ends it.
 
 ### 4.2 First sign-in: the key
 
@@ -344,8 +349,12 @@ A code is valid 10 minutes and works once. Either side may make it.
    - **curl:** (answers 204; a secret takes effect without a deploy)
 
      ```sh
-     c -X PUT -d '{"value": "mcb1:..."}' $API/services/shop/demo-shop/secrets/pairingCode
+     c -X PUT -d "{\"value\": \"$CODE\"}" $API/services/shop/demo-shop/secrets/pairingCode
      ```
+
+     Double quotes around the body, so the shell puts the code in, and `\"` around the value inside it. With single
+     quotes, `'{"value": "$CODE"}'` sends the letters `$CODE`. A code is letters, digits, `:`, `-` and `_`, so it needs
+     no further escaping.
 
 Once deployed, Modcron dials the address in the code, and the app's state turns `UP` within a second:
 `bridge.status()` shows `"otherSide": {"kind": "server", "name": "modcron", ...}` and, in `otherSideTakes`, the
@@ -384,7 +393,8 @@ pair again".
 
 ### 4.6 A minimal set of flows
 
-Three flows in namespace `shop`:
+Three flows in namespace `shop`. Node ids (`orders-in`, `greet-start`, …) and flow ids (`from-shop`, …) are yours to
+choose: the server takes the ones in the flow document you send, and the calls below use those same ids.
 
 - **Events in:** Bridge In (`order-placed`) → Debug.
 - **Modcron calls the app:** Manual → Bridge Call (`greet`) → Debug.
@@ -445,6 +455,8 @@ The check warns on an event's Bridge In: "Nothing is connected to the reply conn
 Always name your namespace in a deploy. If you work for a person, ask them before you deploy.
 
 ## 5. See it work
+
+The ids here (`from-shop`, `greet-start`, …) are the ones you chose in the flow documents of 4.6; use yours.
 
 - **Events:** make your app call `bridge.send` (say, place an order). Then `c "$API/status?flowId=from-shop"` shows the
   Debug node's `handled` count, and `c "$API/log?flowId=from-shop&limit=5"` the payloads:

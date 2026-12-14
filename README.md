@@ -7,8 +7,10 @@ How far it has been tried:
 
 - **Server to server:** the protocol module is proven between two real Modcron servers, through Modcron's Bridge
   plugin, which is built on it.
-- **App to server:** the library and the starter have not yet been tried against a real Modcron server, only against
-  the stand-in Modcron in their own tests.
+- **App to server:** apps written from HOWTO-AGENTS.md against the released 0.1.0 paired with a real Modcron server
+  (edge image, Bridge plugin 0.1.2 from the catalogue) on one machine: events in, calls both ways, Modcron stopped and
+  the app restarted meanwhile with nothing lost or doubled. Not yet tried: two machines, a TLS proxy, a day offline,
+  the UI steps.
 
 A small Java library, with a Spring Boot starter on top, that joins a web app to a [Modcron](https://modcron.com)
 server by one paired, encrypted, reliable connection: a **bridge**.
