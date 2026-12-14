@@ -187,6 +187,8 @@ class SessionTest {
     assertThat(pair.connectingSide().closed.get(5, TimeUnit.SECONDS))
         .isEqualTo(PairingWords.notIssuedHere("investor-site"));
     assertThat(app.isPaired()).isTrue();
+    // refused after waiting for its hello: counted as a refused key, as one refused at once
+    assertThat(pair.listening().refusedOtherKey()).isTrue();
   }
 
   @Test
@@ -216,6 +218,7 @@ class SessionTest {
     silent.make(null);
     Pair pair = connect(silent, hello("silent", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
     assertThat(pair.connectingSide().closed.get(5, TimeUnit.SECONDS)).isEqualTo(PairingWords.NOT_PAIRED);
+    assertThat(pair.listening().refusedOtherKey()).isTrue();
   }
 
   @Test

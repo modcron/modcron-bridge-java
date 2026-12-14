@@ -185,7 +185,8 @@ public final class Session {
 
   /**
    * {@return whether this side refused the other side's key after the handshake} (not pinned, and no pairing code
-   * that takes it), at once or after waiting for its {@code hello}. Set before the listener hears that the session closed.
+   * that takes it): at once, or while waiting for its {@code hello}, whichever side closes first. Set before the
+   * listener hears that the session closed.
    */
   public boolean refusedOtherKey() {
     return refusedOtherKey;
@@ -339,7 +340,11 @@ public final class Session {
         case Pairing.Verdict.Make make -> {
           // the paster speaks first
         }
-        case Pairing.Verdict.Ask ask -> askedNanos = System.nanoTime();
+        case Pairing.Verdict.Ask ask -> {
+          // a key this side does not hold: refused once its hello came (or did not), whoever closes first
+          refusedOtherKey = true;
+          askedNanos = System.nanoTime();
+        }
       }
     }
   }
@@ -384,7 +389,6 @@ public final class Session {
     }
     switch (verdict) {
       case Pairing.Verdict.Ask ask -> {
-        refusedOtherKey = true;
         close(pairing.refuseUnknown(otherStaticKey, hello));
         return;
       }
@@ -469,7 +473,6 @@ public final class Session {
     long now = System.nanoTime();
     long gone = timing.goneAfter().toNanos();
     if (askedNanos != 0 && state == State.HELLO && now - askedNanos > Math.min(gone / 2, ASK_LIMIT.toNanos())) {
-      refusedOtherKey = true;
       close(PairingWords.NOT_PAIRED);
     } else if (state != State.OPEN && now - startedNanos > gone) {
       finish("the handshake did not finish within " + seconds(timing.goneAfter()));
