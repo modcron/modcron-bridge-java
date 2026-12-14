@@ -29,6 +29,8 @@ Every jar carries `META-INF/LICENSE` and `META-INF/NOTICE`.
 
 - All four poms carry the release version: no SNAPSHOT, no version ranges.
 - The release head has passed the whole suite (`mvn -B clean verify`, all modules, nothing skipped).
+- The tests pass against the oldest supported versions too (Spring Boot 4.0.0, Jackson 3.0.0):
+  `mvn clean test-compile` and then `mvn -Poldest-supported test`.
 - A dry run to a folder lists exactly the files above:
 
   ```

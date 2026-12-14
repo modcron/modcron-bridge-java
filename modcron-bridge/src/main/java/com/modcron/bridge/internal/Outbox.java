@@ -176,7 +176,8 @@ public final class Outbox implements AutoCloseable {
         ByteBuffer body = ByteBuffer.wrap(read.body());
         int headerLength = body.getInt();
         ObjectNode header = (ObjectNode) JSON.readTree(read.body(), 4, headerLength);
-        Frame frame = JSON.treeToValue(header.get("frame"), Frame.class);
+        // Not treeToValue: its signature changed in Jackson 3.1, so code compiled against 3.1 fails on 3.0.
+        Frame frame = JSON.readerFor(Frame.class).readValue(header.get("frame"));
         long seq = header.get("seq").asLong();
         Instant createdAt = Instant.parse(header.get("createdAt").asString());
         long payloadPosition = read.position() + RecordFile.HEADER_BYTES + 1 + 4 + headerLength;

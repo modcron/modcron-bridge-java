@@ -46,6 +46,18 @@
         <surefire.groups>explore</surefire.groups>
       </properties>
     </profile>
+    <!-- The oldest supported versions (Spring Boot 4.0.0, Jackson 3.0.0). The classes are NOT compiled again: build them
+         with the default versions first (mvn clean test-compile), then run the tests against the oldest versions
+         (mvn -Poldest-supported test). That is how a call that exists only in a newer Jackson shows up: it compiles
+         against the newer one and fails at run time against the oldest. -->
+    <profile>
+      <id>oldest-supported</id>
+      <properties>
+        <jackson.version>3.0.0</jackson.version>
+        <spring-boot.version>4.0.0</spring-boot.version>
+        <maven.main.skip>true</maven.main.skip>
+      </properties>
+    </profile>
     <!-- mvn -Dpublish deploy: the published artefacts only (no tests, so no stand-in test jar) -->
     <profile>
       <id>publish</id>
@@ -76,17 +88,18 @@
         <version>${project.version}</version>
         <type>test-jar</type>
       </dependency>
-      <dependency>
-        <groupId>org.springframework.boot</groupId>
-        <artifactId>spring-boot-dependencies</artifactId>
-        <version>${spring-boot.version}</version>
-        <type>pom</type>
-        <scope>import</scope>
-      </dependency>
+      <!-- first, so that -Djackson.version wins over the version Spring Boot manages -->
       <dependency>
         <groupId>tools.jackson</groupId>
         <artifactId>jackson-bom</artifactId>
         <version>${jackson.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-dependencies</artifactId>
+        <version>${spring-boot.version}</version>
         <type>pom</type>
         <scope>import</scope>
       </dependency>
