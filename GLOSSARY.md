@@ -24,8 +24,8 @@ waiting events stay in the outbox and are sent after it pairs again. A paired si
 not unpaired.
 _Avoid_: disconnected, reset
 
-**Pairing code** — A short text made by one side and pasted into the other once: the address to connect to, a
-one-time token and the maker's key fingerprint. Valid 10 minutes, usable once. A code
+**Pairing code** — A short text made by one side and pasted into the other once: the maker's address (when it
+listens), a one-time token, the maker's key fingerprint and its name. Valid 10 minutes, usable once. A code
 that has been used or has run out is refused in words, on the side that pasted it: already used or expired.
 _Avoid_: invite, token (the token is one part of it)
 
