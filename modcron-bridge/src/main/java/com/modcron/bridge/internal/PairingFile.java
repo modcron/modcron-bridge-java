@@ -109,7 +109,8 @@ public final class PairingFile implements Pairing {
           throw new IllegalStateException("cannot read " + file + ": the unpaired note has no time");
         }
         try {
-          unpaired = new Unpaired(note.path("by").asString(null), Instant.parse(at));
+          // no name, or null: this side unpaired (Jackson 3.0.0 reads a JSON null as "" with asString(null))
+          unpaired = new Unpaired(note.hasNonNull("by") ? note.get("by").asString() : null, Instant.parse(at));
         } catch (java.time.format.DateTimeParseException e) {
           throw new IllegalStateException("cannot read " + file + ": the unpaired note's time '" + at
               + "' is not a date and time", e);
@@ -144,7 +145,9 @@ public final class PairingFile implements Pairing {
     }
     if (unpaired != null) {
       ObjectNode note = json.putObject("unpaired");
-      note.put("by", unpaired.by());
+      if (unpaired.by() != null) {
+        note.put("by", unpaired.by());
+      }
       note.put("at", unpaired.at().toString());
     }
     try {

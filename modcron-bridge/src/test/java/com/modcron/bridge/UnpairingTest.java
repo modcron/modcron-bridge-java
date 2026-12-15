@@ -167,8 +167,20 @@ class UnpairingTest {
 
     modcron.close();
     app.close();
+    // no "by" at all: a JSON null reads back as "" on Jackson 3.0.0, so this holds the line on every Jackson version
+    Path file = dir.resolve("app").resolve("pairing.json");
+    assertThat(java.nio.file.Files.readString(file)).contains("\"unpaired\"").doesNotContain("\"by\"");
     app = Bridge.builder().name("test-app").dataDir(dir.resolve("app")).events(Signup.class).build();
     assertThat(app.status().state()).isEqualTo(BridgeStatus.State.UNPAIRED);
+    assertThat(app.status().reason()).isEqualTo(here);
+    app.close();
+
+    // a note written with "by": null (as a build before this fix did) still reads as unpaired here
+    String json = java.nio.file.Files.readString(file);
+    java.nio.file.Files.writeString(file,
+        json.replaceFirst("\"unpaired\"\\s*:\\s*\\{", "\"unpaired\": {\"by\": null, "));
+    assertThat(java.nio.file.Files.readString(file)).contains("\"by\": null");
+    app = Bridge.builder().name("test-app").dataDir(dir.resolve("app")).events(Signup.class).build();
     assertThat(app.status().reason()).isEqualTo(here);
   }
 
