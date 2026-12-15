@@ -270,7 +270,7 @@ if it cannot write. Set `MODCRON_INSTALLATION_STATISTICS_NEVER=true`, and, if yo
 own stop command, or end the server by its process id: `ps -eo pid,args | grep "[m]odcron-server.jar"` shows it, then
 `kill <pid>`. Do not use `pkill -f modcron`: its pattern also matches your own shell's command line and ends it.
 
-### 4.2 First sign-in: the key
+### 4.2 First key use: the key
 
 On its first start Modcron writes a whole-server **access key** with the **Configure** level (which may change and
 deploy flows) to `/data/first-access-key.txt`:
