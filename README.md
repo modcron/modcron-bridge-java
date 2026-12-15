@@ -95,7 +95,8 @@ Or pair the other way round: make the code in Modcron and set `modcron.bridge.pa
 (`modcronBridge`: up when Modcron is connected); Micrometer meters `modcron.bridge.waiting`, `.sent`, `.failed` and
 `.received` when Micrometer is there.
 
-**Unpairing.** `bridge.unpair()` tells a connected Modcron, which unpairs too. When Modcron unpairs this app while
+**Unpairing.** `bridge.unpair()` tells a connected Modcron, which unpairs too; the app's status is then `UNPAIRED` with
+"Unpaired here: make a new pairing code to pair again", also after a restart. When Modcron unpairs this app while
 connected, the status is `UNPAIRED` with its words ("'modcron-1' unpaired this app: make a new pairing code to pair
 again; 3 events wait to be sent after you pair again"); waiting events stay in the outbox for whichever Modcron pairs next. A Modcron unpaired while the
 app was away is only seen as a refused key: the app stays `DOWN` and says so, and is never unpaired by a refusal.

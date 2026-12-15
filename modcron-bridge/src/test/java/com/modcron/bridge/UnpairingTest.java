@@ -157,6 +157,22 @@ class UnpairingTest {
   }
 
   @Test
+  void anAppThatUnpairsItselfSaysUnpairedHereAlsoAfterARestart() throws Exception {
+    pairWithAStandInThatTakesNothing();
+    app.unpair();
+    awaitTrue(() -> !modcron.isPaired());
+    String here = "Unpaired here: make a new pairing code to pair again";
+    assertThat(app.status().state()).isEqualTo(BridgeStatus.State.UNPAIRED);
+    assertThat(app.status().reason()).isEqualTo(here);
+
+    modcron.close();
+    app.close();
+    app = Bridge.builder().name("test-app").dataDir(dir.resolve("app")).events(Signup.class).build();
+    assertThat(app.status().state()).isEqualTo(BridgeStatus.State.UNPAIRED);
+    assertThat(app.status().reason()).isEqualTo(here);
+  }
+
+  @Test
   void theAppUnpairingWhileConnectedSaysSoAndTheOtherSideUnpairsToo() throws Exception {
     pairWithAStandInThatTakesNothing();
     app.unpair();

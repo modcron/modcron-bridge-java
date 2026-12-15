@@ -391,21 +391,22 @@ public final class Bridge implements AutoCloseable {
     }
   }
 
-  /** {@return the words for an app the other side unpaired, or null when it did not} */
+  /** {@return the words for an unpaired app (by itself or by the other side), or null when it was not unpaired} */
   private String unpairedWords() {
     BridgeStatus status = status();
     return status.state() == BridgeStatus.State.UNPAIRED && pairing.unpaired() != null ? status.reason() : null;
   }
 
   /**
-   * The words for an app the other side unpaired, with what waits in its outbox for the next pairing.
+   * The words for an unpaired app, with what waits in its outbox for the next pairing.
    *
-   * @param by the other side's name
+   * @param by the other side's name when it unpaired this app, or null when the app unpaired itself
    * @param waiting events waiting
    * @return the words
    */
   static String unpairedWords(String by, long waiting) {
-    String words = "'" + by + "' unpaired this app: make a new pairing code to pair again";
+    String words = (by == null ? "Unpaired here" : "'" + by + "' unpaired this app")
+        + ": make a new pairing code to pair again";
     if (waiting == 1) {
       return words + "; 1 event waits to be sent after you pair again";
     }

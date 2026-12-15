@@ -31,7 +31,7 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * This side's pairing, kept in {@code pairing.json} (mode 600, written to a temporary file and moved into place): its
  * stable id, its key pair, the other side's pinned key and name, an open pairing code (made or pasted), and a note of
- * the other side that unpaired this one, until it pairs again.
+ * who unpaired it (this side, or the other side), until it pairs again.
  */
 public final class PairingFile implements Pairing {
   private static final JsonMapper JSON = FrameCodec.mapper();
@@ -53,9 +53,9 @@ public final class PairingFile implements Pairing {
   private Unpaired unpaired;
 
   /**
-   * The other side said it unpaired this side.
+   * An unpairing: by this side, or by the other side, which said so.
    *
-   * @param by its name
+   * @param by the other side's name, or null when this side unpaired
    * @param at when
    */
   public record Unpaired(String by, Instant at) {}
@@ -232,10 +232,13 @@ public final class PairingFile implements Pairing {
     return true;
   }
 
-  /** Forgets the other side's key and any open code; makes a new key pair. */
+  /**
+   * Forgets the other side's key and any open code; makes a new key pair. Notes that this side unpaired and when, so
+   * that it is still said after a restart, until it pairs again.
+   */
   public synchronized void unpair() {
     forget();
-    unpaired = null;
+    unpaired = new Unpaired(null, clock.instant());
     save();
   }
 
