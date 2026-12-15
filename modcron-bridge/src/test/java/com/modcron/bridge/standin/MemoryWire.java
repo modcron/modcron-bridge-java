@@ -5,6 +5,7 @@ import com.modcron.bridge.protocol.session.Link;
 import com.modcron.bridge.protocol.session.Session;
 import java.nio.ByteBuffer;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -75,12 +76,28 @@ public final class MemoryWire implements Wire {
     }
     Pipe pipe = new Pipe();
     current = pipe;
+    // the stand-in's session sends its first message while it is being made, so the app's answer can come back before
+    // the pipe knows that session: what comes towards the stand-in waits until it is known, as a real client's does
+    CountDownLatch standInKnown = new CountDownLatch(1);
+    pipe.toStandIn.delivery.execute(() -> awaitKnown(standInKnown));
     try {
       pipe.appSession = bridge.accept(pipe.toStandIn);
       pipe.standInSession = sessions.apply(pipe.toApp);
     } catch (RuntimeException e) {
       // the app closing while being connected to (it is being restarted): try again
       pipe.cut("could not connect: " + e.getMessage(), false);
+    } finally {
+      standInKnown.countDown();
+    }
+  }
+
+  private static void awaitKnown(CountDownLatch known) {
+    try {
+      if (!known.await(10, TimeUnit.SECONDS)) {
+        throw new IllegalStateException("the stand-in's session was not made within 10 s");
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
     }
   }
 
