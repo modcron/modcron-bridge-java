@@ -451,7 +451,8 @@ public final class Bridge implements AutoCloseable {
       // when the bye goes out, the keys go as the session closes (see closed), before anyone hears it is down
       session.closeUnpaired("unpaired by " + name + ": make a new pairing code to pair again");
     }
-    if (session == null || !session.saidUnpaired()) {
+    // still paired: not said, or said while the session was closing on another thread (the keys go here then)
+    if (session == null || !session.saidUnpaired() || pairing.isPaired()) {
       pairing.unpair();
     }
   }

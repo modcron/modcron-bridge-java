@@ -24,6 +24,9 @@ public final class MemoryWire implements Wire {
   private volatile boolean stopped;
   private volatile Pipe current;
   private Function<Link, Session> sessions;
+  /** For a test: while set, a send of the app's from {@link #holdOn} completes only once this holds (at most 3 s). */
+  private volatile java.util.function.BooleanSupplier appSendsDoneWhen;
+  private volatile Thread holdOn;
 
   /**
    * Makes a wire.
@@ -101,6 +104,18 @@ public final class MemoryWire implements Wire {
     if (pipe != null) {
       pipe.halfCut(appNotices, reconnectMillis);
     }
+  }
+
+  /**
+   * For a test: from now on a send of the app's made on the calling thread completes only once {@code when} holds (at
+   * most 3 s), after it was delivered, so that thread goes on only after what the stand-in did about it has reached
+   * the app. Sends on other threads (the app's own) are not held.
+   *
+   * @param when what must hold before the app's send completes
+   */
+  public void holdAppSendsUntil(java.util.function.BooleanSupplier when) {
+    holdOn = Thread.currentThread();
+    appSendsDoneWhen = when;
   }
 
   @Override
@@ -220,6 +235,23 @@ public final class MemoryWire implements Wire {
 
       @Override
       public CompletableFuture<Void> send(ByteBuffer message) {
+        java.util.function.BooleanSupplier when =
+            towardsApp || Thread.currentThread() != holdOn ? null : appSendsDoneWhen;
+        CompletableFuture<Void> sent = sendNow(message);
+        return when == null ? sent : sent.thenCompose(v -> CompletableFuture.runAsync(() -> {
+          long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+          while (!when.getAsBoolean() && System.nanoTime() - until < 0) {
+            try {
+              Thread.sleep(5);
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+              return;
+            }
+          }
+        }, Executors.newVirtualThreadPerTaskExecutor()));
+      }
+
+      private CompletableFuture<Void> sendNow(ByteBuffer message) {
         if (dead) {
           return CompletableFuture.completedFuture(null);
         }

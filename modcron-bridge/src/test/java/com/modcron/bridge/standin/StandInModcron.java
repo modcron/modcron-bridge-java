@@ -187,7 +187,7 @@ public final class StandInModcron implements AutoCloseable {
     if (session != null) {
       session.closeUnpaired("unpaired by " + name + ": make a new pairing code to pair again");
     }
-    if (session == null || !session.saidUnpaired()) {
+    if (session == null || !session.saidUnpaired() || pairing.isPaired()) {
       pairing.unpair();
     }
   }

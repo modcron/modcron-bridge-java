@@ -176,8 +176,9 @@ public final class Session {
 
   /**
    * {@return whether this side said, over this open session, that it has unpaired} True once its {@code bye} with
-   * {@code unpaired} went out, set before the listener hears that the session closed: the side forgets its keys then,
-   * after the other side was told.
+   * {@code unpaired} went out, set before the listener hears that the session closed, on whichever thread it hears
+   * it: the side forgets its keys then, after the other side was told. False again when the {@code bye} could not be
+   * sent.
    */
   public boolean saidUnpaired() {
     return saidUnpaired;
@@ -256,14 +257,17 @@ public final class Session {
       try {
         if (sendLock.tryLock(1, TimeUnit.SECONDS)) {
           try {
-            send(new Bye(reason, unpaired));
+            // set before the bye goes: the other side may close as soon as it has it, and the listener, told of that
+            // close on another thread, must already know
             saidUnpaired = unpaired;
+            send(new Bye(reason, unpaired));
           } finally {
             sendLock.unlock();
           }
         }
       } catch (SessionClosed e) {
         // already going: nothing more to say
+        saidUnpaired = false;
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
       }

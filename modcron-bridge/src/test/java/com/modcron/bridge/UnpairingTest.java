@@ -36,6 +36,7 @@ class UnpairingTest {
   @TempDir Path dir;
   private Bridge app;
   private StandInModcron modcron;
+  private MemoryWire wire;
   private final List<BridgeStatus> downs = new CopyOnWriteArrayList<>();
 
   @AfterEach
@@ -50,8 +51,8 @@ class UnpairingTest {
 
   /** A stand-in from the given folder; with no flows, it takes nothing, so the app's events wait in its outbox. */
   private StandInModcron standIn(String folder, Object... flows) {
-    return new StandInModcron(StandInModcron.Settings.of("modcron-1", dir.resolve(folder)),
-        new MemoryWire(() -> app, 20), flows);
+    wire = new MemoryWire(() -> app, 20);
+    return new StandInModcron(StandInModcron.Settings.of("modcron-1", dir.resolve(folder)), wire, flows);
   }
 
   private void pairWithAStandInThatTakesNothing() throws Exception {
@@ -118,6 +119,19 @@ class UnpairingTest {
     assertThat(flows.signups).extracting(s -> s.get("seq").asInt()).containsExactly(0, 1, 2, 3);
     awaitTrue(() -> app.status().counts().waiting() == 0);
     assertThat(app.status().reason()).isNull();
+  }
+
+  @Test
+  void theAppUnpairingForgetsItsKeysEvenWhenTheOtherSideClosesBeforeTheUnpairingGoesOn() throws Exception {
+    pairWithAStandInThatTakesNothing();
+    // the bye arrives, the stand-in unpairs and closes, and the app hears the close before the thread that said
+    // the bye goes on: the app forgets its keys all the same, and whoever hears it is down hears it is unpaired
+    wire.holdAppSendsUntil(() -> !downs.isEmpty());
+    app.unpair();
+    awaitTrue(() -> !modcron.isPaired());
+    assertThat(downs).isNotEmpty();
+    assertThat(downs.getFirst().state()).isEqualTo(BridgeStatus.State.UNPAIRED);
+    assertThat(app.status().state()).isEqualTo(BridgeStatus.State.UNPAIRED);
   }
 
   @Test
