@@ -177,7 +177,8 @@ class UnpairingTest {
     pairWithAStandInThatTakesNothing();
     app.unpair();
     awaitTrue(() -> !modcron.isPaired());
-    assertThat(modcron.closeReasons()).contains("unpaired by test-app: make a new pairing code to pair again");
+    // the stand-in drops the key before it notes the close's reason
+    awaitTrue(() -> modcron.closeReasons().contains("unpaired by test-app: make a new pairing code to pair again"));
     assertThat(app.status().state()).isEqualTo(BridgeStatus.State.UNPAIRED);
     assertThat(app.status().reason()).doesNotContain("unpaired this app");
     // told after the keys went: whoever hears it is down hears it is unpaired
