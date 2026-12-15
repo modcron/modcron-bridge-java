@@ -237,7 +237,7 @@ Build and start it: `mvn package`, then `java -jar target/shop-1.0.0.jar`. `curl
 Every `curl` step here was run against the real `edge-ba04931` image, with apps built against the released 0.1.0 and
 0.1.1 (0.1.1 also on Spring Boot 4.0.0 with Jackson 3.0.2).
 The UI steps follow the UI's and the plugin's own words but have not been clicked through yet: they are marked
-*(UI not yet checked)*. Do the steps in this order: the plugin before the service, and the pairing code pasted **before** the deploy.
+*(UI not yet checked)*. Do the steps in this order: the plugin before the service.
 
 ### 4.1 Run Modcron
 
@@ -349,8 +349,8 @@ A code is valid 10 minutes and works once. Either side may make it.
 
    Your `ModcronBridgeAdmin` decides who may do this. An app with Spring Security also needs its CSRF token on that
    `POST`, as for any form.
-2. Paste the code into the `demo-shop` service's **pairing code** field **before you deploy** (the service may still
-   be only in the draft). Then write your flows (4.6) and deploy (4.7).
+2. Paste the code into the `demo-shop` service's **pairing code** field, before or after you write your flows (4.6)
+   and deploy (4.7); before the deploy, the service may still be only in the draft.
    - **UI:** the service `demo-shop`, field **Pairing code**, save. *(UI not yet checked)*
    - **curl:** (answers 204; a secret takes effect without a deploy)
 
@@ -362,15 +362,15 @@ A code is valid 10 minutes and works once. Either side may make it.
      quotes, `'{"value": "$CODE"}'` sends the letters `$CODE`. A code is letters, digits, `:`, `-` and `_`, so it needs
      no further escaping.
 
-Once deployed, Modcron dials the address in the code, and the app's state turns `UP` within a second:
+Once the pairing is deployed and has the code, Modcron dials the address in the code, and the app's state turns `UP`
+within a few seconds:
 `bridge.status()` shows `"otherSide": {"kind": "server", "name": "modcron", ...}` and, in `otherSideTakes`, the
 names your Bridge In nodes offer (`check-stock`, ...).
 
-**Why paste first:** a pairing that is deployed with neither a code nor an address tries to connect at once, fails
-("Connecting needs the other side's address: give one, or paste a pairing code that has one"), and with plugin 0.1.2
-tries again only about half a minute later. Pasted first, the code is there when the deploy starts the pairing, and the
-app is `UP` within a second. Pasted after the deploy, it comes up by itself within about 30 seconds; resetting nodes
-does not make it sooner. (Tried several times each way.)
+A pairing deployed without a code waits: it says "Not paired yet: paste a pairing code on this service, or make one
+here". With plugin 0.4.0, the app was `UP` 5 seconds after the code was pasted into the deployed pairing. With a Bridge
+plugin older than 0.3.0, paste the code before the deploy: pasted after, the pairing comes up only after about 30
+seconds, and resetting nodes does not make it sooner.
 
 `c $API/services/status` lists every service with its state. There is no `GET` of a single service or node:
 `/services/<namespace>/<name>` and `/nodes/<id>` answer 404.
