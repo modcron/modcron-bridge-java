@@ -451,9 +451,12 @@ public final class Bridge implements AutoCloseable {
       // when the bye goes out, the keys go as the session closes (see closed), before anyone hears it is down
       session.closeUnpaired("unpaired by " + name + ": make a new pairing code to pair again");
     }
-    // still paired: not said, or said while the session was closing on another thread (the keys go here then)
-    if (session == null || !session.saidUnpaired() || pairing.isPaired()) {
+    if (session == null || !session.saidUnpaired()) {
       pairing.unpair();
+    } else {
+      // said, and the session may have closed on another thread before the flag was there: the keys go here then,
+      // only while they are still this session's, so a pairing made since is never touched
+      pairing.unpairIfStillPinned(session.otherStaticKey());
     }
   }
 
@@ -630,7 +633,8 @@ public final class Bridge implements AutoCloseable {
         pairing.unpairIfPinned(session.otherStaticKey());
       }
       if (session.saidUnpaired()) {
-        pairing.unpair();
+        // only while they are still this session's: unpair() may have dropped them already, and a new pairing been made
+        pairing.unpairIfStillPinned(session.otherStaticKey());
       }
       // a refused key while paired: perhaps unpaired over there while this app was away, but never taken as that
       String why = session.refusedOtherKey() && pairing.isPaired() ? NOT_RECOGNISED : closeReason;

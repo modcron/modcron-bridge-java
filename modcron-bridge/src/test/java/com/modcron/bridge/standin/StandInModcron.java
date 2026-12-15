@@ -187,8 +187,10 @@ public final class StandInModcron implements AutoCloseable {
     if (session != null) {
       session.closeUnpaired("unpaired by " + name + ": make a new pairing code to pair again");
     }
-    if (session == null || !session.saidUnpaired() || pairing.isPaired()) {
+    if (session == null || !session.saidUnpaired()) {
       pairing.unpair();
+    } else {
+      pairing.unpairIfStillPinned(session.otherStaticKey());
     }
   }
 
@@ -389,7 +391,7 @@ public final class StandInModcron implements AutoCloseable {
         pairing.unpairIfPinned(session.otherStaticKey());
       }
       if (session.saidUnpaired()) {
-        pairing.unpair();
+        pairing.unpairIfStillPinned(session.otherStaticKey());
       }
       closeReasons.add(reason);
       intake.closed(session);

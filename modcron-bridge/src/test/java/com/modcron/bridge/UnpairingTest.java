@@ -135,6 +135,28 @@ class UnpairingTest {
   }
 
   @Test
+  void aCloseHeardLateAfterTheAppUnpairedLeavesTheNextPairingAlone() throws Exception {
+    pairWithAStandInThatTakesNothing();
+    // the app's session closes on the thread that hears the stand-in close, and that thread is held before the app
+    // handles the close, while unpair() returns and the app makes a new code: the late close must leave it alone
+    java.util.concurrent.atomic.AtomicBoolean newCode = new java.util.concurrent.atomic.AtomicBoolean();
+    wire.holdAppSendsUntil(() -> !app.status().isUp());
+    wire.holdAppCloseUntil(newCode::get);
+    app.unpair();
+    assertThat(app.status().state()).isEqualTo(BridgeStatus.State.UNPAIRED);
+    String code = app.newPairingCode(URI.create("ws://localhost/modcron-bridge")).text();
+    newCode.set(true);
+    awaitTrue(() -> !downs.isEmpty());
+
+    modcron.close();
+    modcron = standIn("modcron-2");
+    modcron.paste(code);
+    modcron.start();
+    modcron.awaitUp(Duration.ofSeconds(5));
+    awaitTrue(() -> app.status().isUp());
+  }
+
+  @Test
   void theAppUnpairingWhileConnectedSaysSoAndTheOtherSideUnpairsToo() throws Exception {
     pairWithAStandInThatTakesNothing();
     app.unpair();

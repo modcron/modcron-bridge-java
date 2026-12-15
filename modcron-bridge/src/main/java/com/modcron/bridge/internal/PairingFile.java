@@ -239,6 +239,22 @@ public final class PairingFile implements Pairing {
     save();
   }
 
+  /**
+   * This side unpaired over a session with the given key: forgets the keys as {@link #unpair} does, but only while that
+   * key is still the pinned one, so that a pairing made since (a code made or pasted) is never touched, and a second
+   * call does nothing.
+   *
+   * @param otherStaticKey the key of the session over which this side said it unpaired
+   * @return whether the keys were forgotten now
+   */
+  public synchronized boolean unpairIfStillPinned(byte[] otherStaticKey) {
+    if (pinned == null || !Arrays.equals(pinned, otherStaticKey)) {
+      return false;
+    }
+    unpair();
+    return true;
+  }
+
   private void forget() {
     keys = X25519KeyPair.generate(random);
     pinned = null;

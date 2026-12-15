@@ -24,9 +24,11 @@ public final class MemoryWire implements Wire {
   private volatile boolean stopped;
   private volatile Pipe current;
   private Function<Link, Session> sessions;
-  /** For a test: while set, a send of the app's from {@link #holdOn} completes only once this holds (at most 3 s). */
+  /** For a test: while set, a send of the app's from {@link #holdOn} completes once this holds (at most 10 s). */
   private volatile java.util.function.BooleanSupplier appSendsDoneWhen;
   private volatile Thread holdOn;
+  /** For a test: while set, the app closing its link waits until this holds (at most 10 s). */
+  private volatile java.util.function.BooleanSupplier appCloseWhen;
 
   /**
    * Makes a wire.
@@ -116,6 +118,29 @@ public final class MemoryWire implements Wire {
   public void holdAppSendsUntil(java.util.function.BooleanSupplier when) {
     holdOn = Thread.currentThread();
     appSendsDoneWhen = when;
+  }
+
+  /**
+   * For a test: from now on the app closing its end of a link (its session finishing) waits until {@code when} holds
+   * (at most 10 s), on the thread that closes it, before the stand-in hears of it and before the app's listener is
+   * told.
+   *
+   * @param when what must hold before the app's close goes on
+   */
+  public void holdAppCloseUntil(java.util.function.BooleanSupplier when) {
+    appCloseWhen = when;
+  }
+
+  private static void await(java.util.function.BooleanSupplier when) {
+    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (!when.getAsBoolean() && System.nanoTime() - until < 0) {
+      try {
+        Thread.sleep(5);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+    }
   }
 
   @Override
@@ -238,17 +263,8 @@ public final class MemoryWire implements Wire {
         java.util.function.BooleanSupplier when =
             towardsApp || Thread.currentThread() != holdOn ? null : appSendsDoneWhen;
         CompletableFuture<Void> sent = sendNow(message);
-        return when == null ? sent : sent.thenCompose(v -> CompletableFuture.runAsync(() -> {
-          long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-          while (!when.getAsBoolean() && System.nanoTime() - until < 0) {
-            try {
-              Thread.sleep(5);
-            } catch (InterruptedException e) {
-              Thread.currentThread().interrupt();
-              return;
-            }
-          }
-        }, Executors.newVirtualThreadPerTaskExecutor()));
+        return when == null ? sent
+            : sent.thenCompose(v -> CompletableFuture.runAsync(() -> await(when), Thread::startVirtualThread));
       }
 
       private CompletableFuture<Void> sendNow(ByteBuffer message) {
@@ -305,6 +321,10 @@ public final class MemoryWire implements Wire {
 
       @Override
       public void close(String reason) {
+        java.util.function.BooleanSupplier when = towardsApp ? null : appCloseWhen;
+        if (when != null) {
+          await(when);
+        }
         // the stand-in sends on toApp, so this end closing is the stand-in closing its link
         closedBy(towardsApp, reason);
       }
