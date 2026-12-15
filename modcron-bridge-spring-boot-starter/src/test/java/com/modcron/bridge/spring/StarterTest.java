@@ -178,6 +178,9 @@ class StarterTest {
     modcron.paste(app.makeCode());
     modcron.start();
     modcron.awaitUp(Duration.ofSeconds(10));
+    // the app's side too: the stand-in can be up a moment before the app has the session, and an unpair before that
+    // has nothing to say it over
+    await(() -> app.bridge().status().isUp());
     app.bridge().unpair();
     try {
       await(() -> modcron.closeReasons().contains(PairingWords.NOT_PAIRED));
