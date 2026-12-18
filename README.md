@@ -165,6 +165,12 @@ protocol module):
 
 `mvn verify -Pexplore -Dexplore.runs=10` runs the 100,000-message proof with fresh seeds and only reports.
 
+## Changes
+
+- **0.2.2:** an app that closes its Bridge while its web server keeps running no longer has a connection from Modcron
+  come up afterwards. A connection still being made when the Bridge closed is closed as soon as it is made, and the
+  Bridge never says it is up.
+
 ## Licence
 
 Apache License 2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE).
