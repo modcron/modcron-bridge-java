@@ -485,7 +485,7 @@ The ids here (`from-shop`, `greet-start`, …) are the ones you chose in the flo
 - **`BridgeOffline`** (`bridge.call`): Modcron is not connected now, or not paired yet. Events sent meanwhile are not
   affected: they wait in the outbox.
 - **`BridgeTimedOut`** (`bridge.call`): no answer within your time limit. If Modcron had not yet taken the call, it is
-  withdrawn and never handed on late. **Also when the flow behind the Bridge In fails** (a node throws and the message
+  withdrawn and never handed on late. **Also when the nodes after the Bridge In fail** (a node throws and the message
   never reaches the reply connector): the app gets "taken by modcron, but no answer within 10 s", not Modcron's error
   words. Handle errors in the flow and answer through the reply connector if the app must know.
 - **`BridgeRefused`** (`bridge.call`, and in a handler's error words): Modcron said no. Nothing takes that name, the
