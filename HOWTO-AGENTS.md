@@ -64,7 +64,7 @@ The library is in Modcron's Maven repository, `https://repo.luumo.ai/releases`, 
     <dependency>
       <groupId>com.modcron</groupId>
       <artifactId>modcron-bridge-spring-boot-starter</artifactId>
-      <version>0.2.1</version>
+      <version>0.2.2</version>
     </dependency>
   </dependencies>
 
