@@ -97,8 +97,11 @@ public final class Bridge implements AutoCloseable {
   private final AtomicLong failed = new AtomicLong();
   private final AtomicLong received = new AtomicLong();
   private final AtomicLong repeats = new AtomicLong();
+  private static final String STOPPING = "the app is stopping";
   private final Object stateLock = new Object();
   private Session current;
+  /** Set by {@link #close}: a connection that opens after it is closed at once (under {@code stateLock}). */
+  private boolean closed;
   private Instant since;
   private String reason;
 
@@ -520,7 +523,10 @@ public final class Bridge implements AutoCloseable {
   /** Closes the connection and the files. Events still waiting stay in the outbox for the next start. */
   @Override
   public void close() {
-    dropSession("the app is stopping");
+    synchronized (stateLock) {
+      closed = true;
+    }
+    dropSession(STOPPING);
     delivery.close();
     intake.close();
     handlerThreads.shutdown();
@@ -588,11 +594,20 @@ public final class Bridge implements AutoCloseable {
     @Override
     public void opened(Session session, Hello other) {
       Session previous;
+      boolean afterClose;
       synchronized (stateLock) {
+        afterClose = closed;
         previous = current;
-        current = session;
-        since = clock.instant();
-        reason = null;
+        if (!afterClose) {
+          current = session;
+          since = clock.instant();
+          reason = null;
+        }
+      }
+      if (afterClose) {
+        // its handshake finished after close(): it never becomes this bridge's connection, and nobody hears "up"
+        session.close(STOPPING);
+        return;
       }
       if (previous != null && previous != session) {
         previous.close("replaced by a newer connection");

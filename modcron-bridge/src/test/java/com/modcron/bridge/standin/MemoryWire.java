@@ -30,6 +30,10 @@ public final class MemoryWire implements Wire {
   private volatile Thread holdOn;
   /** For a test: while set, the app closing its link waits until this holds (at most 10 s). */
   private volatile java.util.function.BooleanSupplier appCloseWhen;
+  /** For a test: the next connection delivers nothing towards the app until this holds (at most 10 s). */
+  private volatile java.util.function.BooleanSupplier towardsAppWhen;
+  private volatile boolean towardsAppHeld;
+  private volatile Pipe heldPipe;
 
   /**
    * Makes a wire.
@@ -80,6 +84,12 @@ public final class MemoryWire implements Wire {
     // the pipe knows that session: what comes towards the stand-in waits until it is known, as a real client's does
     CountDownLatch standInKnown = new CountDownLatch(1);
     pipe.toStandIn.delivery.execute(() -> awaitKnown(standInKnown));
+    java.util.function.BooleanSupplier towardsApp = towardsAppWhen;
+    if (towardsApp != null) {
+      towardsAppWhen = null;
+      heldPipe = pipe;
+      pipe.toApp.delivery.execute(() -> await(towardsApp));
+    }
     try {
       pipe.appSession = bridge.accept(pipe.toStandIn);
       pipe.standInSession = sessions.apply(pipe.toApp);
@@ -88,6 +98,7 @@ public final class MemoryWire implements Wire {
       pipe.cut("could not connect: " + e.getMessage(), false);
     } finally {
       standInKnown.countDown();
+      towardsAppHeld = towardsApp != null;
     }
   }
 
@@ -148,6 +159,33 @@ public final class MemoryWire implements Wire {
     appCloseWhen = when;
   }
 
+  /**
+   * For a test: the next connection is made (the app has taken it, and the stand-in has sent its first handshake
+   * message), but nothing reaches the app on it until {@code when} holds (at most 10 s), so the app's handshake
+   * finishes only then. See {@link #holdingTowardsApp}.
+   *
+   * @param when what must hold before the app hears anything on the next connection
+   */
+  public void holdTowardsAppUntil(java.util.function.BooleanSupplier when) {
+    towardsAppHeld = false;
+    towardsAppWhen = when;
+  }
+
+  /** {@return whether the connection asked for by {@link #holdTowardsAppUntil} has been made, and is held} */
+  public boolean holdingTowardsApp() {
+    return towardsAppHeld;
+  }
+
+  /**
+   * {@return the reason the app gave when it closed the connection asked for by {@link #holdTowardsAppUntil}, or null
+   * while it has not closed it} What the stand-in hears of that close depends on timing (the bye, or a send failing
+   * on the closing link); what the app said does not.
+   */
+  public String heldConnectionClosedByApp() {
+    Pipe pipe = heldPipe;
+    return pipe == null ? null : pipe.closedByAppWith;
+  }
+
   private static void await(java.util.function.BooleanSupplier when) {
     long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
     while (!when.getAsBoolean() && System.nanoTime() - until < 0) {
@@ -177,6 +215,8 @@ public final class MemoryWire implements Wire {
     volatile boolean dead;
     /** Half-open with the stand-in deaf: it connects again when its own timeout closes the link. */
     volatile boolean reconnectOnStandInClose;
+    /** The reason the app gave when it closed its end of this pipe itself, or null. */
+    volatile String closedByAppWith;
 
     void halfCut(boolean appNotices, long reconnectMillis) {
       synchronized (this) {
@@ -215,6 +255,9 @@ public final class MemoryWire implements Wire {
     /** A session closed its end of the link itself (a bye, or its liveness timeout). */
     void closedBy(boolean standIn, String reason) {
       synchronized (this) {
+        if (!standIn && closedByAppWith == null) {
+          closedByAppWith = reason;
+        }
         if (dead) {
           if (standIn && reconnectOnStandInClose && !stopped) {
             reconnectOnStandInClose = false;

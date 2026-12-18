@@ -140,6 +140,42 @@ class BridgeTest {
     awaitTrue(() -> proxied.made.size() == 1);
   }
 
+  @Test
+  void aConnectionWhoseHandshakeFinishesAfterCloseIsClosedAtOnceAndNeverSaysUp() throws Exception {
+    Flows flows = new Flows();
+    app = Bridge.builder().name("investor-site").dataDir(dir.resolve("app")).build();
+    List<BridgeStatus> ups = new CopyOnWriteArrayList<>();
+    app.addListener(new BridgeListener() {
+      @Override
+      public void up(BridgeStatus status) {
+        ups.add(status);
+      }
+    });
+    MemoryWire wire = new MemoryWire(() -> app, 50);
+    modcron = new StandInModcron(StandInModcron.Settings.of("modcron-1", dir.resolve("modcron")), wire, flows);
+    app.pairWith(modcron.makeCode().text());
+    modcron.start();
+    modcron.awaitUp(Duration.ofSeconds(5));
+    awaitTrue(() -> app.status().isUp());
+
+    // a new connection the app has taken, whose handshake can finish only after the app has closed
+    java.util.concurrent.atomic.AtomicBoolean appClosed = new java.util.concurrent.atomic.AtomicBoolean();
+    wire.holdTowardsAppUntil(appClosed::get);
+    wire.cut();
+    awaitTrue(wire::holdingTowardsApp);
+    int upsBefore = ups.size();
+    Bridge closing = app;
+    app = null;
+    closing.close();
+    appClosed.set(true);
+
+    // what the stand-in hears of that close depends on timing (the bye, or its own send failing): what the app did not
+    awaitTrue(() -> wire.heldConnectionClosedByApp() != null || ups.size() > upsBefore);
+    assertThat(ups).as("up after close").hasSize(upsBefore);
+    assertThat(wire.heldConnectionClosedByApp()).isEqualTo("the app is stopping");
+    assertThat(closing.status().isUp()).isFalse();
+  }
+
   static void awaitTrue(java.util.function.BooleanSupplier condition) throws InterruptedException {
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
     while (!condition.getAsBoolean()) {
