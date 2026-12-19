@@ -542,6 +542,8 @@ The ids here (`from-shop`, `greet-start`, …) are the ones you chose in the flo
 - After either side restarts, the bridge comes back by itself. Events sent meanwhile arrive once each, in order per
   name, within the 24 hours of section 6. (Tried: Modcron stopped, two events sent, the app restarted while Modcron was still down, Modcron started:
   both events arrived, once each, within seconds.)
+- After an app restart, the bridge is up again about 15 to 25 seconds after the app is listening: Modcron dials again
+  after waits that grow while the app is away (1 second, doubling to at most 60 seconds).
 - `modcron.bridge.pair-with` may stay set: at the next start the same code is not taken again and the app stays
   paired.
 - A call in flight when the connection drops fails (`BridgeOffline` or `BridgeTimedOut`). Calls are never queued.
