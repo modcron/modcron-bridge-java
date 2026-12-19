@@ -171,6 +171,12 @@ protocol module):
 
 ## Changes
 
+- **0.2.3:** after a reconnect, the first message to a name that Modcron had answered busy goes at once, not after up
+  to 30 seconds. A call answered busy until its time ran out says so ("modcron-1 answered busy 5 times"), and a call's
+  time limit is written with its unit in full. A Bridge that has closed closes a connection its web server still hands
+  it, with "the app is stopping", instead of throwing; listeners never hear up after down. A side whose hello has no
+  name is shown with none, also on Jackson 3.0.0. Behind Spring Security, the pairing page's form now carries the CSRF
+  token, so making a pairing code is no longer refused (403).
 - **0.2.2:** an app that closes its Bridge while its web server keeps running no longer has a connection from Modcron
   come up afterwards. A connection still being made when the Bridge closed is closed as soon as it is made, and the
   Bridge never says it is up.
