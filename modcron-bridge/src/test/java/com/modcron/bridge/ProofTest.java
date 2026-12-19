@@ -207,7 +207,7 @@ class ProofTest {
     BridgeTimedOut timedOut = (BridgeTimedOut) catchThrowable(() -> app.call("slow-check", new Check(1),
         Duration.ofMillis(300), Check.class));
     assertThat(timedOut.taken()).isFalse();
-    assertThat(timedOut.getMessage()).isEqualTo("no answer within 300 ms: withdrawn, never handed on");
+    assertThat(timedOut.getMessage()).isEqualTo("no answer within 300 milliseconds: withdrawn, never handed on");
     first.join();
     Thread.sleep(300);
     assertThat(flows.checksHandedOn).containsExactly(0);

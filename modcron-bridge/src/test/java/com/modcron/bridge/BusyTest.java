@@ -95,7 +95,7 @@ class BusyTest {
     assertThatThrownBy(() -> app.call("credit-check", new CreditRequest("Acme"), Duration.ofSeconds(2),
         CreditCheck.class))
         .isInstanceOf(BridgeTimedOut.class)
-        .hasMessageMatching("no answer within 2 s: modcron-1 answered busy (once|\\d+ times), withdrawn");
+        .hasMessageMatching("no answer within 2 seconds: modcron-1 answered busy (once|\\d+ times), withdrawn");
   }
 
   @Test
@@ -106,10 +106,10 @@ class BusyTest {
     assertThatThrownBy(() -> app.call("credit-check", new CreditRequest("Acme"), Duration.ofSeconds(2),
         CreditCheck.class))
         .isInstanceOf(BridgeTimedOut.class)
-        .hasMessageMatching("no answer within 2 s: the other side answered busy (once|\\d+ times), withdrawn");
+        .hasMessageMatching("no answer within 2 seconds: the other side answered busy (once|\\d+ times), withdrawn");
     assertThatThrownBy(() -> app.call("slow-check", new CreditRequest("Acme"), Duration.ofSeconds(1),
         CreditCheck.class))
         .isInstanceOf(BridgeTimedOut.class)
-        .hasMessage("no answer within 1 s: withdrawn; no word yet from the other side");
+        .hasMessage("no answer within 1 second: withdrawn; no word yet from the other side");
   }
 }

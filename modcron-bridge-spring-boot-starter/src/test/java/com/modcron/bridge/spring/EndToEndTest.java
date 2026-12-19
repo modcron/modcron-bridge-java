@@ -291,7 +291,7 @@ class EndToEndTest {
       throw new AssertionError("the call should have timed out");
     } catch (BridgeTimedOut e) {
       assertThat(e.taken()).isFalse();
-      assertThat(e.getMessage()).isEqualTo("no answer within 300 ms: withdrawn, never handed on");
+      assertThat(e.getMessage()).isEqualTo("no answer within 300 milliseconds: withdrawn, never handed on");
     }
     slow.join();
     Thread.sleep(500);

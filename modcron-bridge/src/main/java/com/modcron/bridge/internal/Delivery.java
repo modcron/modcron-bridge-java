@@ -405,7 +405,7 @@ public final class Delivery implements AutoCloseable {
     if (call.withdrawing) {
       calls.remove(item.id);
       call.answer.completeExceptionally(new BridgeTimedOut("taken by " + call.otherName + ", but no answer within "
-          + seconds(call.timeout), true));
+          + timeLimit(call.timeout), true));
       return null;
     }
     call.taken = true;
@@ -419,7 +419,7 @@ public final class Delivery implements AutoCloseable {
       calls.remove(item.id);
       call.timer.cancel(false);
       if (ack.result() == Frame.Result.EXPIRED) {
-        call.answer.completeExceptionally(new BridgeTimedOut("no answer within " + seconds(call.timeout)
+        call.answer.completeExceptionally(new BridgeTimedOut("no answer within " + timeLimit(call.timeout)
             + ": withdrawn, never handed on", false));
       } else {
         call.answer.completeExceptionally(new BridgeRefused(words));
@@ -458,12 +458,12 @@ public final class Delivery implements AutoCloseable {
       if (item == null) {
         calls.remove(id);
         call.answer.completeExceptionally(new BridgeTimedOut("taken by " + call.otherName
-            + ", but no answer within " + seconds(call.timeout), true));
+            + ", but no answer within " + timeLimit(call.timeout), true));
       } else if (!item.inFlight) {
         calls.remove(id);
         items.remove(id);
         lanes.get(item.lane).waiting.remove(item.seq);
-        call.answer.completeExceptionally(new BridgeTimedOut("no answer within " + seconds(call.timeout)
+        call.answer.completeExceptionally(new BridgeTimedOut("no answer within " + timeLimit(call.timeout)
             + ": " + notSent(item) + ", withdrawn", false));
       } else {
         call.withdrawing = true;
@@ -496,12 +496,22 @@ public final class Delivery implements AutoCloseable {
 
   private void finishWithdrawal(Call call, String detail) {
     calls.remove(call.msg.id());
-    call.answer.completeExceptionally(new BridgeTimedOut("no answer within " + seconds(call.timeout)
+    call.answer.completeExceptionally(new BridgeTimedOut("no answer within " + timeLimit(call.timeout)
         + ": withdrawn; " + detail, false));
   }
 
-  private static String seconds(Duration duration) {
-    return duration.toMillis() % 1000 == 0 ? duration.toSeconds() + " s" : duration.toMillis() + " ms";
+  /**
+   * {@return a time limit in words, its unit in full: "120 seconds", "1 second", "300 milliseconds"}
+   *
+   * @param duration the time limit
+   */
+  public static String timeLimit(Duration duration) {
+    long millis = duration.toMillis();
+    if (millis % 1000 != 0) {
+      return millis + (millis == 1 ? " millisecond" : " milliseconds");
+    }
+    long secs = duration.toSeconds();
+    return secs + (secs == 1 ? " second" : " seconds");
   }
 
   private Lane lane(String name) {

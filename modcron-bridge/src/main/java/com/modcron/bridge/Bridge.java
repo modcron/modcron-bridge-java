@@ -320,7 +320,7 @@ public final class Bridge implements AutoCloseable {
       }
       throw new IllegalStateException(e.getCause());
     } catch (TimeoutException e) {
-      throw new BridgeTimedOut("no answer within " + timeout.toMillis() + " ms", false);
+      throw new BridgeTimedOut("no answer within " + Delivery.timeLimit(timeout), false);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new BridgeTimedOut("interrupted while waiting for the answer", false);
