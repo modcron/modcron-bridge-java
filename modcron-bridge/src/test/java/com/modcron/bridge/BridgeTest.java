@@ -4,15 +4,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.modcron.bridge.protocol.Frame;
+import com.modcron.bridge.protocol.session.Link;
+import com.modcron.bridge.protocol.session.Session;
 import com.modcron.bridge.standin.MemoryWire;
 import com.modcron.bridge.standin.StandInModcron;
 import java.net.URI;
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -174,6 +180,118 @@ class BridgeTest {
     assertThat(ups).as("up after close").hasSize(upsBefore);
     assertThat(wire.heldConnectionClosedByApp()).isEqualTo("the app is stopping");
     assertThat(closing.status().isUp()).isFalse();
+  }
+
+  @Test
+  void aConnectionTakenAfterCloseIsClosedAtOnceInWordsAndNoExceptionReachesTheWebServer() {
+    Bridge closing = Bridge.builder().name("investor-site").dataDir(dir.resolve("app")).build();
+    closing.close();
+    List<String> closedWith = new CopyOnWriteArrayList<>();
+    Link link = new Link() {
+      @Override
+      public CompletableFuture<Void> send(ByteBuffer message) {
+        return CompletableFuture.completedFuture(null);
+      }
+
+      @Override
+      public void close(String reason) {
+        closedWith.add(reason);
+      }
+    };
+
+    // the web server still takes connections while the app stops
+    Session session = closing.accept(link);
+
+    assertThat(closedWith).containsExactly("the app is stopping");
+    assertThat(session.isClosed()).isTrue();
+    assertThat(session.closeReason()).isEqualTo("the app is stopping");
+    // fed as usual by the web server, it reads nothing and closes nothing again
+    session.received(ByteBuffer.wrap(new byte[] {1, 2, 3}));
+    session.linkClosed("going away");
+    assertThat(closedWith).hasSize(1);
+  }
+
+  @Test
+  void listenersNeverHearUpAfterDownWhenTheAppClosesWhileTheyAreToldUp() throws Exception {
+    Bridge closing = Bridge.builder().name("investor-site").dataDir(dir.resolve("app")).build();
+    AtomicReference<Thread> closer = new AtomicReference<>();
+    CountDownLatch downHeard = new CountDownLatch(1);
+    closing.addListener(new BridgeListener() {
+      @Override
+      public void up(BridgeStatus status) {
+        // the app closes on another thread while the listeners are being told up: give its down time to come
+        closer.set(Thread.ofPlatform().start(closing::close));
+        try {
+          downHeard.await(3, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+      }
+
+      @Override
+      public void down(BridgeStatus status) {
+        downHeard.countDown();
+      }
+    });
+    List<String> heard = new CopyOnWriteArrayList<>();
+    closing.addListener(new BridgeListener() {
+      @Override
+      public void up(BridgeStatus status) {
+        heard.add("up");
+      }
+
+      @Override
+      public void down(BridgeStatus status) {
+        heard.add("down");
+      }
+    });
+    MemoryWire wire = new MemoryWire(() -> closing, 50);
+    modcron = new StandInModcron(StandInModcron.Settings.of("modcron-1", dir.resolve("modcron")), wire, new Flows());
+    closing.pairWith(modcron.makeCode().text());
+    modcron.start();
+
+    awaitTrue(() -> closer.get() != null);
+    closer.get().join(TimeUnit.SECONDS.toMillis(15));
+    assertThat(closer.get().isAlive()).isFalse();
+    assertThat(heard).containsExactly("up", "down");
+  }
+
+  @Test
+  void aListenerThatClosesTheAppInItsUpIsToldDownAndTheListenersAfterItHearNeither() throws Exception {
+    Bridge closing = Bridge.builder().name("investor-site").dataDir(dir.resolve("app")).build();
+    List<String> heard = new CopyOnWriteArrayList<>();
+    closing.addListener(new BridgeListener() {
+      @Override
+      public void up(BridgeStatus status) {
+        heard.add("first up");
+        closing.close();
+      }
+
+      @Override
+      public void down(BridgeStatus status) {
+        heard.add("first down");
+      }
+    });
+    closing.addListener(new BridgeListener() {
+      @Override
+      public void up(BridgeStatus status) {
+        heard.add("second up");
+      }
+
+      @Override
+      public void down(BridgeStatus status) {
+        heard.add("second down");
+      }
+    });
+    MemoryWire wire = new MemoryWire(() -> closing, 50);
+    modcron = new StandInModcron(StandInModcron.Settings.of("modcron-1", dir.resolve("modcron")), wire, new Flows());
+    closing.pairWith(modcron.makeCode().text());
+    modcron.start();
+
+    awaitTrue(() -> heard.contains("first down"));
+    // nothing more is to come: give a late up or down the time to show
+    Thread.sleep(500);
+    assertThat(heard).containsExactly("first up", "first down");
   }
 
   static void awaitTrue(java.util.function.BooleanSupplier condition) throws InterruptedException {

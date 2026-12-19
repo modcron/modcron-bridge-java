@@ -34,6 +34,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
@@ -98,10 +99,33 @@ public final class Bridge implements AutoCloseable {
   private final AtomicLong received = new AtomicLong();
   private final AtomicLong repeats = new AtomicLong();
   private static final String STOPPING = "the app is stopping";
+  /** For a connection closed at once: nobody is told of it. */
+  private static final SessionListener NOBODY = new SessionListener() {
+    @Override
+    public void opened(Session session, Hello other) {}
+
+    @Override
+    public void frame(Session session, Frame frame) {}
+
+    @Override
+    public void chunk(Session session, Chunk chunk) {}
+
+    @Override
+    public void closed(Session session, String reason) {}
+  };
   private final Object stateLock = new Object();
   private Session current;
   /** Set by {@link #close}: a connection that opens after it is closed at once (under {@code stateLock}). */
   private boolean closed;
+  /**
+   * Held while listeners are told up or down, so that what they hear keeps the order it happened in (taken before
+   * {@code stateLock}, never inside it).
+   */
+  private final Object tellLock = new Object();
+  /** The connection listeners were last told is up, or null (under {@code tellLock}). */
+  private Session toldUp;
+  /** How many listeners, from the first, have been told {@code toldUp} is up (under {@code tellLock}). */
+  private int toldUpTo;
   private Instant since;
   private String reason;
 
@@ -472,7 +496,22 @@ public final class Bridge implements AutoCloseable {
    * @return the session to feed
    */
   public Session accept(Link link) {
-    return Session.listening(link, pairing, sessionListener, hello, timing, scheduler, random);
+    synchronized (stateLock) {
+      // under the lock, close() cannot stop the scheduler that the session's liveness checks need meanwhile
+      if (!closed) {
+        return Session.listening(link, pairing, sessionListener, hello, timing, scheduler, random);
+      }
+    }
+    // the web server still takes connections while the app stops: close each at once, as a stopping app would, on a
+    // scheduler of its own (the bridge's has stopped) that ends with it, and tell nobody
+    ScheduledThreadPoolExecutor once = new ScheduledThreadPoolExecutor(0);
+    try {
+      Session session = Session.listening(link, pairing, NOBODY, hello, timing, once, random);
+      session.close(STOPPING);
+      return session;
+    } finally {
+      once.shutdownNow();
+    }
   }
 
   /**
@@ -618,9 +657,24 @@ public final class Bridge implements AutoCloseable {
       } catch (SessionClosed e) {
         return;
       }
-      BridgeStatus status = status();
-      for (BridgeListener listener : listeners) {
-        listener.up(status);
+      synchronized (tellLock) {
+        synchronized (stateLock) {
+          // closed or replaced meanwhile: its down may have been said already, and must not be followed by up
+          if (closed || current != session) {
+            return;
+          }
+        }
+        toldUp = session;
+        toldUpTo = 0;
+        BridgeStatus status = status();
+        for (BridgeListener listener : listeners) {
+          // a listener may close the bridge in its up: the rest never hear up; down went only to those that did
+          if (toldUp != session) {
+            break;
+          }
+          toldUpTo++;
+          listener.up(status);
+        }
       }
     }
 
@@ -665,11 +719,22 @@ public final class Bridge implements AutoCloseable {
           reason = why;
         }
       }
-      if (wasCurrent) {
-        delivery.detach(session);
-        BridgeStatus status = status();
-        for (BridgeListener listener : listeners) {
-          listener.down(status);
+      if (!wasCurrent) {
+        return;
+      }
+      delivery.detach(session);
+      synchronized (tellLock) {
+        // down only for the connection listeners heard was up, and only after they heard it
+        if (toldUp == session) {
+          toldUp = null;
+          BridgeStatus status = status();
+          int left = toldUpTo;
+          for (BridgeListener listener : listeners) {
+            if (left-- == 0) {
+              break;
+            }
+            listener.down(status);
+          }
         }
       }
     }
