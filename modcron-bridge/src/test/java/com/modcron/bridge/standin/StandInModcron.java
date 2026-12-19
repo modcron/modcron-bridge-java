@@ -52,9 +52,11 @@ public final class StandInModcron implements AutoCloseable {
   private final Intake intake;
   private final ScheduledExecutorService scheduler;
   private final ExecutorService flowThreads;
-  private final Hello hello;
+  private volatile Hello hello;
   private final List<String> closeReasons = new CopyOnWriteArrayList<>();
   private final AtomicLong taken = new AtomicLong();
+  private volatile String answerBusyTo;
+  private final AtomicLong busyAnswered = new AtomicLong();
   private volatile Session current;
   private final List<Frame.Ack> acksSeen = new java.util.concurrent.CopyOnWriteArrayList<>();
   private volatile CompletableFuture<Hello> up = new CompletableFuture<>();
@@ -194,6 +196,13 @@ public final class StandInModcron implements AutoCloseable {
     }
   }
 
+  /** For a test, before {@link #start}: says no name in its {@code hello}, as the protocol allows. */
+  public void sayNoName() {
+    Hello named = hello;
+    hello = new Hello(named.protocol(), named.kind(), named.id(), null, named.software(), named.maxMessageBytes(),
+        named.windowBytes(), named.token());
+  }
+
   /** Connects, and again whenever the connection is lost. */
   public void start() {
     wire.start(link -> Session.connecting(link, pairing, listener, hello, timing, scheduler, random));
@@ -320,6 +329,21 @@ public final class StandInModcron implements AutoCloseable {
     session.send(new Frame.Withdraw(id));
   }
 
+  /**
+   * For a test: answers {@code busy} to every message from the app to this name, without attachments, as a Modcron
+   * whose Bridge In for it cannot take more; null takes them again.
+   *
+   * @param to the name, or null
+   */
+  public void answerBusyTo(String to) {
+    answerBusyTo = to;
+  }
+
+  /** {@return how many times it answered {@code busy} because of {@link #answerBusyTo}} */
+  public long busyAnswered() {
+    return busyAnswered.get();
+  }
+
   /** {@return every acknowledgement the app has sent, in order} */
   public List<Frame.Ack> acksSeen() {
     return acksSeen;
@@ -376,6 +400,14 @@ public final class StandInModcron implements AutoCloseable {
           delivery.ack(session, ack);
         }
         case Frame.Offers offers -> delivery.offers(offers);
+        case Frame.Msg msg when msg.to().equals(answerBusyTo) && msg.attachments().isEmpty() -> {
+          try {
+            session.send(new Frame.Ack(msg.id(), Frame.Result.BUSY, "busy: '" + msg.to() + "' takes no more now"));
+            busyAnswered.incrementAndGet();
+          } catch (SessionClosed e) {
+            // the app sends it again on the next connection
+          }
+        }
         default -> intake.frame(session, frame);
       }
     }

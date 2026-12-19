@@ -111,6 +111,9 @@ public final class Delivery implements AutoCloseable {
     final long bytes;
     final Call call;
     boolean inFlight;
+    /** How many times the other side answered it {@code busy}, and its name. */
+    int busyAnswers;
+    String busyFrom;
 
     Item(UUID id, long seq, String lane, long bytes, Call call) {
       this.id = id;
@@ -241,6 +244,12 @@ public final class Delivery implements AutoCloseable {
     window = newSession.windowBytes();
     otherMaxMessageBytes = newSession.otherHello().maxMessageBytes();
     inFlightBytes = 0;
+    // busy is said on a connection: a new one starts every name afresh, owing nothing to waits earned on the old one
+    long now = System.nanoTime();
+    for (Lane lane : lanes.values()) {
+      lane.holdUntilNanos = now;
+      lane.busyWait = firstBusyWait;
+    }
     notifyAll();
   }
 
@@ -338,6 +347,10 @@ public final class Delivery implements AutoCloseable {
             items.remove(item.id);
             finishWithdrawal(item.call, "not taken (" + ack.result().wire() + ")");
           } else {
+            if (ack.result() == Frame.Result.BUSY) {
+              item.busyAnswers++;
+              item.busyFrom = nameOf(from.otherHello());
+            }
             holdBack(lane, item, ack.result() == Frame.Result.UNKNOWN_NAME);
           }
         }
@@ -375,7 +388,12 @@ public final class Delivery implements AutoCloseable {
   /** {@return the other side's name, as far as known} */
   private String otherName() {
     Session current = session;
-    return current != null && current.otherHello() != null ? current.otherHello().name() : "the other side";
+    return current == null ? nameOf(null) : nameOf(current.otherHello());
+  }
+
+  /** {@return the name in a hello, or "the other side" when there is no hello or it has no name} */
+  private static String nameOf(Frame.Hello hello) {
+    return hello == null || hello.name() == null || hello.name().isBlank() ? "the other side" : hello.name();
   }
 
   private Runnable taken(Item item) {
@@ -446,7 +464,7 @@ public final class Delivery implements AutoCloseable {
         items.remove(id);
         lanes.get(item.lane).waiting.remove(item.seq);
         call.answer.completeExceptionally(new BridgeTimedOut("no answer within " + seconds(call.timeout)
-            + ": not sent (" + (session == null ? "offline" : "waiting its turn") + "), withdrawn", false));
+            + ": " + notSent(item) + ", withdrawn", false));
       } else {
         call.withdrawing = true;
         withdrawOn = session;
@@ -460,6 +478,13 @@ public final class Delivery implements AutoCloseable {
         // detach finishes the withdrawal
       }
     }
+  }
+
+  private String notSent(Item item) {
+    if (item.busyAnswers > 0) {
+      return item.busyFrom + " answered busy " + (item.busyAnswers == 1 ? "once" : item.busyAnswers + " times");
+    }
+    return "not sent (" + (session == null ? "offline" : "waiting its turn") + ")";
   }
 
   private synchronized void graceOver(UUID id) {
