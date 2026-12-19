@@ -114,6 +114,10 @@ location /modcron-bridge {
 }
 ```
 
+Also set `worker_shutdown_timeout 30s;` in nginx's main context. Otherwise `nginx -s reload` leaves the bridge on the
+old worker for as long as the read timeout (1 hour), with the old configuration and certificate. When that worker
+stops, Modcron connects again within about a second.
+
 All settings: `name`, `path`, `data-dir`, `address` (put in pairing codes; default worked out from the request),
 `admin-path`, `pair-with`, `max-message-bytes` (64 MiB), `window-bytes` (4 MiB), `outbox.max-messages`,
 `outbox.max-bytes`.

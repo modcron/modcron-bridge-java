@@ -107,6 +107,23 @@ always the one you use:
 Left out, it is worked out from the browser's request to the pairing page, which is right only when Modcron reaches
 the app at that same address.
 
+Behind nginx, give the path its own `location` with the WebSocket upgrade, no buffering and a long read timeout:
+
+```nginx
+location /modcron-bridge {
+    proxy_pass http://127.0.0.1:8090;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_buffering off;
+    proxy_read_timeout 1h;
+}
+```
+
+Also set `worker_shutdown_timeout 30s;` in nginx's main context. Otherwise `nginx -s reload` leaves the bridge on the
+old worker for as long as the read timeout (1 hour), with the old configuration and certificate. When that worker
+stops, Modcron connects again within about a second.
+
 Other settings: `path` (where the app listens, default `/modcron-bridge`), `admin-path` (the pairing page, default
 `/admin/modcron-bridge`), `pair-with`, `max-message-bytes` (64 MiB), `window-bytes` (4 MiB), `outbox.max-messages`
 (10,000), `outbox.max-bytes` (100 MiB).
