@@ -1,6 +1,6 @@
 # Modcron Bridge for Java
 
-**Released: 0.2.2, a beta.** New here, or an AI agent joining an app to Modcron? Start with
+**Released: 0.2.3, a beta.** New here, or an AI agent joining an app to Modcron? Start with
 [HOWTO-AGENTS.md](HOWTO-AGENTS.md): a step-by-step guide from nothing to a working bridge.
 
 How far it has been tried:
@@ -35,7 +35,7 @@ Jackson 3 (`tools.jackson`) and Spring Boot 4's modules, which 3.x doesn't have.
 <dependency>
   <groupId>com.modcron</groupId>
   <artifactId>modcron-bridge-spring-boot-starter</artifactId>
-  <version>0.2.2</version>
+  <version>0.2.3</version>
 </dependency>
 ```
 
