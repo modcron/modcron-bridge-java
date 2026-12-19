@@ -5,7 +5,11 @@ import com.modcron.bridge.BridgeStatus;
 import com.modcron.bridge.protocol.pairing.PairingCode;
 import jakarta.servlet.http.HttpServletRequest;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.net.URI;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.servlet.function.ServerRequest;
@@ -18,6 +22,9 @@ import org.springframework.web.util.HtmlUtils;
  * the app's {@link ModcronBridgeAdmin} allows.
  */
 public class PairingPage {
+  private static final Logger LOG = Logger.getLogger(PairingPage.class.getName());
+  /** Whether the unreadable CSRF token was logged: once is enough. */
+  private static final AtomicBoolean CSRF_UNREADABLE_SAID = new AtomicBoolean();
   private final Bridge bridge;
   private final ModcronBridgeProperties properties;
   private final ModcronBridgeAdmin admin;
@@ -113,20 +120,59 @@ public class PairingPage {
     return URI.create(scheme + base.toString().substring(base.getScheme().length()));
   }
 
-  /** Adds the CSRF field of a security library that put a token in the request, without depending on it. */
+  /**
+   * Adds the CSRF field of a security library that put a token in the request, without depending on it. The token's
+   * own class may not be public (Spring Security's deferred token is not), so its methods are called through a public
+   * type it implements, such as Spring Security's {@code CsrfToken}.
+   */
   private static String csrfField(HttpServletRequest request) {
     Object token = request.getAttribute("_csrf");
     if (token == null) {
       return "";
     }
     try {
-      Method name = token.getClass().getMethod("getParameterName");
-      Method value = token.getClass().getMethod("getToken");
+      Method name = publicMethod(token.getClass(), "getParameterName");
+      Method value = publicMethod(token.getClass(), "getToken");
       return "<input type=\"hidden\" name=\"" + escape(String.valueOf(name.invoke(token))) + "\" value=\""
           + escape(String.valueOf(value.invoke(token))) + "\">";
-    } catch (ReflectiveOperationException e) {
+    } catch (ReflectiveOperationException | RuntimeException e) {
+      if (CSRF_UNREADABLE_SAID.compareAndSet(false, true)) {
+        LOG.log(Level.WARNING, "bridge: the pairing page could not read the request's CSRF token (" + token.getClass()
+            .getName() + "), so its form has no CSRF field and a security filter may refuse it: " + e, e);
+      }
       return "";
     }
+  }
+
+  /** {@return the method, found on a public class or interface of the type, so that it can be called} */
+  private static Method publicMethod(Class<?> type, String name) throws NoSuchMethodException {
+    for (Class<?> c = type; c != null; c = c.getSuperclass()) {
+      Method found = publicMethodOn(c, name);
+      if (found != null) {
+        return found;
+      }
+    }
+    throw new NoSuchMethodException(name + " on a public type of " + type.getName());
+  }
+
+  private static Method publicMethodOn(Class<?> type, String name) {
+    if (Modifier.isPublic(type.getModifiers())) {
+      try {
+        Method method = type.getMethod(name);
+        if (Modifier.isPublic(method.getDeclaringClass().getModifiers())) {
+          return method;
+        }
+      } catch (NoSuchMethodException e) {
+        // not here: try its interfaces
+      }
+    }
+    for (Class<?> each : type.getInterfaces()) {
+      Method found = publicMethodOn(each, name);
+      if (found != null) {
+        return found;
+      }
+    }
+    return null;
   }
 
   private static ServerResponse html(HttpStatus status, String body) {

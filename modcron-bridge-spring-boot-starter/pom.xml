@@ -42,6 +42,12 @@
       <artifactId>spring-boot-starter-actuator</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- Spring Security's own CSRF filter, for the pairing page's form; without its Boot auto-configuration -->
+    <dependency>
+      <groupId>org.springframework.security</groupId>
+      <artifactId>spring-security-web</artifactId>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <profiles>
