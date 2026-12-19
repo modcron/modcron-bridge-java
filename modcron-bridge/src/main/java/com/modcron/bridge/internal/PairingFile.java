@@ -94,22 +94,23 @@ public final class PairingFile implements Pairing {
       sideId = json.get("id").asString();
       keys = X25519KeyPair.fromPrivateKey(B64D.decode(json.get("privateKey").asString()));
       pinned = json.hasNonNull("pinned") ? B64D.decode(json.get("pinned").asString()) : null;
-      otherName = json.path("otherName").asString(null);
+      // hasNonNull, not asString(null): Jackson 3.0.0 reads a JSON null as "" that way
+      otherName = json.hasNonNull("otherName") ? json.get("otherName").asString() : null;
       made = json.hasNonNull("made") ? PairingCode.parse(json.get("made").asString()) : null;
       pasted = json.hasNonNull("pasted") ? PairingCode.parse(json.get("pasted").asString()) : null;
-      lastPastedToken = json.path("lastPastedToken").asString(null);
+      lastPastedToken = json.hasNonNull("lastPastedToken") ? json.get("lastPastedToken").asString() : null;
       spent = json.hasNonNull("spentDigest")
           ? new SpentCode(json.get("spentDigest").asString(), java.time.Instant.parse(json.get("spentAt").asString()))
           : null;
       JsonNode note = json.get("unpaired");
       unpaired = null;
       if (note != null && note.isObject()) {
-        String at = note.path("at").asString(null);
+        String at = note.hasNonNull("at") ? note.get("at").asString() : null;
         if (at == null) {
           throw new IllegalStateException("cannot read " + file + ": the unpaired note has no time");
         }
         try {
-          // no name, or null: this side unpaired (Jackson 3.0.0 reads a JSON null as "" with asString(null))
+          // no name, or null: this side unpaired
           unpaired = new Unpaired(note.hasNonNull("by") ? note.get("by").asString() : null, Instant.parse(at));
         } catch (java.time.format.DateTimeParseException e) {
           throw new IllegalStateException("cannot read " + file + ": the unpaired note's time '" + at
@@ -128,7 +129,9 @@ public final class PairingFile implements Pairing {
     json.put("publicKey", B64.encodeToString(keys.publicKey()));
     if (pinned != null) {
       json.put("pinned", B64.encodeToString(pinned));
-      json.put("otherName", otherName);
+      if (otherName != null) {
+        json.put("otherName", otherName);
+      }
     }
     if (made != null) {
       json.put("made", made.text());
