@@ -137,7 +137,7 @@ class ConnectorTest {
   }
 
   /** Reads the WebSocket upgrade request and, after a wait, answers it; false if the client went first. */
-  private static boolean answerUpgrade(Socket socket, long waitMillis)
+  static boolean answerUpgrade(Socket socket, long waitMillis)
       throws IOException, java.security.NoSuchAlgorithmException {
     InputStream in = socket.getInputStream();
     StringBuilder request = new StringBuilder();

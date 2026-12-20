@@ -106,6 +106,8 @@ public interface Dialler extends AutoCloseable {
     private static final class Listener implements WebSocket.Listener {
       private final Inbound inbound;
       private final ByteArrayOutputStream partial = new ByteArrayOutputStream();
+      /** Completes once the connection has ended (the other side's close, an error or an abort). */
+      final CompletableFuture<Void> over = new CompletableFuture<>();
       private boolean ended;
       private boolean givenUp;
       private WebSocket opened;
@@ -188,7 +190,11 @@ public interface Dialler extends AutoCloseable {
           }
           ended = true;
         }
-        inbound.ended(reason);
+        try {
+          inbound.ended(reason);
+        } finally {
+          over.complete(null);
+        }
       }
     }
 
@@ -209,9 +215,13 @@ public interface Dialler extends AutoCloseable {
       @Override
       public void close(String reason) {
         String shortReason = reason == null ? "" : reason.length() > 120 ? reason.substring(0, 120) : reason;
+        // the socket is cut only once the other side has answered our close (or after 2 seconds): cut at once, it
+        // resets the connection, and a side that is writing then throws away what it has not read yet, our last
+        // messages included; until then what arrives is still read, so that its close can arrive
         var unused = socket.sendClose(WebSocket.NORMAL_CLOSURE, shortReason)
+            .thenCompose(ws -> listener.over)
             .orTimeout(2, TimeUnit.SECONDS)
-            .whenComplete((ws, failure) -> {
+            .whenComplete((v, failure) -> {
               socket.abort();
               // an aborted socket tells its listener nothing more: end the connection here
               listener.end(reason);
