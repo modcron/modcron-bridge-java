@@ -171,6 +171,9 @@ protocol module):
 
 ## Changes
 
+- **0.2.4:** the protocol module's own WebSocket dialler, when it is closed, now waits for the listening side's close
+  (at most 2 seconds) before it cuts the connection. The message it sends last, such as the one that says it has
+  unpaired, is no longer lost when the listening side is sending at that moment.
 - **0.2.3:** after a reconnect, the first message to a name that Modcron had answered busy goes at once, not after up
   to 30 seconds. A call answered busy until its time ran out says so ("modcron-1 answered busy 5 times"), and a call's
   time limit is written with its unit in full. A Bridge that has closed closes a connection its web server still hands
