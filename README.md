@@ -171,6 +171,12 @@ protocol module):
 
 ## Changes
 
+- **0.3.0:** the protocol module lets a side look at each JSON frame before it is read, so it can count it first: a
+  frame of many tiny records costs many times its text once it is read. `SessionListener.beforeRead` gets the frame's
+  bytes and may refuse it unread. A refused message or answer is answered to its sender in words, as too large (it
+  will never fit) or as having no room now (it may be sent again); its attachments are dropped and the connection goes
+  on. Any other refused frame ends the connection, in words. `FrameCodec.peek` reads a frame's kind and id without
+  building it. A side that does not use the hook behaves as in 0.2.4; the app library does not use it.
 - **0.2.4:** the protocol module's own WebSocket dialler, when it is closed, now waits for the listening side's close
   (at most 2 seconds) before it cuts the connection. The message it sends last, such as the one that says it has
   unpaired, is no longer lost when the listening side is sending at that moment.
