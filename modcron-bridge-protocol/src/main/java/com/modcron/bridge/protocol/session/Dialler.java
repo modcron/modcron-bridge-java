@@ -57,7 +57,8 @@ public interface Dialler extends AutoCloseable {
     void received(ByteBuffer message);
 
     /**
-     * The connection ended (called once).
+     * The connection ended (called once): the other side closed it or it failed, or this side closed its link (then
+     * at once, while the socket may still be closing).
      *
      * @param reason why, or null
      */
@@ -106,7 +107,7 @@ public interface Dialler extends AutoCloseable {
     private static final class Listener implements WebSocket.Listener {
       private final Inbound inbound;
       private final ByteArrayOutputStream partial = new ByteArrayOutputStream();
-      /** Completes once the connection has ended (the other side's close, an error or an abort). */
+      /** Completes once the socket is done with (the other side's close, an error or an abort). */
       final CompletableFuture<Void> over = new CompletableFuture<>();
       private boolean ended;
       private boolean givenUp;
@@ -184,17 +185,22 @@ public interface Dialler extends AutoCloseable {
       }
 
       void end(String reason) {
+        try {
+          tellEnded(reason);
+        } finally {
+          over.complete(null);
+        }
+      }
+
+      /** Tells the connection, once, that it has ended; its socket may still be closing. */
+      void tellEnded(String reason) {
         synchronized (this) {
           if (ended) {
             return;
           }
           ended = true;
         }
-        try {
-          inbound.ended(reason);
-        } finally {
-          over.complete(null);
-        }
+        inbound.ended(reason);
       }
     }
 
@@ -217,7 +223,9 @@ public interface Dialler extends AutoCloseable {
         String shortReason = reason == null ? "" : reason.length() > 120 ? reason.substring(0, 120) : reason;
         // the socket is cut only once the other side has answered our close (or after 2 seconds): cut at once, it
         // resets the connection, and a side that is writing then throws away what it has not read yet, our last
-        // messages included; until then what arrives is still read, so that its close can arrive
+        // messages included; until then what arrives is still read, so that its close can arrive. The connection is
+        // over for its side at once: a link that has gone silent never answers, and the next one does not wait for it
+        listener.tellEnded(reason);
         var unused = socket.sendClose(WebSocket.NORMAL_CLOSURE, shortReason)
             .thenCompose(ws -> listener.over)
             .orTimeout(2, TimeUnit.SECONDS)
