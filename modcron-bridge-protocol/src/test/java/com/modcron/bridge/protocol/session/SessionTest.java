@@ -129,6 +129,23 @@ class SessionTest {
     assertThat(later.listeningSide().opened.get(5, TimeUnit.SECONDS).token()).isNull();
   }
 
+  /** A side that does not look at frames before they are read (the default) reads a JSON frame of about 200 KB. */
+  @Test
+  void aSideWithTheDefaultListenerReadsALargeJsonFrame() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(URI.create("ws://localhost/modcron-bridge")));
+    Pair pair = connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
+    pair.listeningSide().opened.get(5, TimeUnit.SECONDS);
+    Frame.Msg big = new Frame.Msg(UUID.randomUUID(), "signup", false, null,
+        tools.jackson.databind.node.JsonNodeFactory.instance.stringNode("x".repeat(200_000)), null, null, null, null,
+        List.of());
+    pair.connecting().send(big);
+    awaitSize(pair.listeningSide().received, 1);
+    assertThat(pair.listeningSide().received).containsExactly(big);
+    assertThat(pair.listening().isClosed()).isFalse();
+  }
+
   @Test
   void aFailureOnThisSideClosesTheSessionInWordsAtOnce() throws Exception {
     MemoryPairing app = new MemoryPairing("investor-site");

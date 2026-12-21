@@ -49,6 +49,8 @@ class ProofTest {
 
   record Check(int seq) {}
 
+  record Text(String text) {}
+
   /** An answer whose getter throws, so it cannot be written as JSON. */
   record Unwritable(int seq) {
     @Override
@@ -148,6 +150,18 @@ class ProofTest {
     @BridgeHandler(name = "app-count", description = "Counts what it is sent")
     public void appCount(Check check) {
       counted.add(check.seq());
+    }
+
+    final List<Integer> textLengths = new CopyOnWriteArrayList<>();
+
+    @BridgeHandler(name = "app-text", description = "Takes long texts")
+    public void appText(Text text) {
+      textLengths.add(text.text().length());
+    }
+
+    @BridgeHandler(name = "app-text-echo", description = "Answers with the long text it was sent")
+    public Text appTextEcho(Text text) {
+      return text;
     }
 
     @BridgeHandler(name = "app-check", description = "Checks slowly")
@@ -522,6 +536,27 @@ class ProofTest {
     }
     awaitTrue(() -> app.status().counts().waiting() == 0);
     assertThat(app.status().counts().failed()).isZero();
+  }
+
+  /**
+   * The app reads what it is sent without looking at it first (the default): an event and a call of about 1 MB of JSON
+   * each go through whole, and so does the call's answer and an event the other way.
+   */
+  @Test
+  void eventsAndCallsOfAbout1MbOfJsonGoThroughWhole() throws Exception {
+    pairAndStart(settings());
+    String text = "x".repeat(1 << 20);
+    modcron.send("app-text", new Text(text));
+    awaitTrue(() -> appHandlers.textLengths.contains(1 << 20));
+    Frame.Answer answer = modcron.call("app-text-echo", new Text(text), Duration.ofSeconds(20))
+        .get(20, TimeUnit.SECONDS);
+    assertThat(answer.error()).isNull();
+    assertThat(answer.payload().get("text").asString()).isEqualTo(text);
+    app.send(new Signup(1, text));
+    awaitTrue(() -> flows.signups.size() == 1);
+    assertThat(flows.signups.getFirst().get("email").asString()).isEqualTo(text);
+    assertThat(app.status().counts().failed()).isZero();
+    assertThat(modcron.closeReasons()).isEmpty();
   }
 
   /**

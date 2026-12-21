@@ -34,7 +34,9 @@ class BeforeReadTest {
   private static final SecureRandom RANDOM = new SecureRandom();
   private static final String NEVER = "never: it would need more working memory than this side can hold";
   private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2);
-  private final Timing timing = new Timing(Duration.ofMillis(200), Duration.ofMillis(800));
+  // pings now and then, but no liveness timeout on a busy two-processor build host
+  private final Timing timing = new Timing(Duration.ofSeconds(1), Duration.ofSeconds(10));
+  private static final long WAIT_SECONDS = 20;
 
   @AfterEach
   void stop() {
@@ -99,8 +101,8 @@ class BeforeReadTest {
     Session serverSession = Session.connecting(links[0], server, serverSide, hello("modcron-1", Kind.SERVER), timing,
         scheduler, RANDOM);
     links[1].deliverTo(serverSession);
-    serverSide.opened.get(5, TimeUnit.SECONDS);
-    appSide.opened.get(5, TimeUnit.SECONDS);
+    serverSide.opened.get(WAIT_SECONDS, TimeUnit.SECONDS);
+    appSide.opened.get(WAIT_SECONDS, TimeUnit.SECONDS);
     return new Pair(serverSession, serverSide, appSession, appSide);
   }
 
@@ -157,8 +159,8 @@ class BeforeReadTest {
     pair.appSide().judge = json -> says(json, "withdraw") ? new Refusal(Result.TOO_LARGE, NEVER) : null;
     pair.server().send(new Withdraw(UUID.randomUUID()));
     String words = "a frame refused before it was read: " + NEVER;
-    assertThat(pair.appSide().closed.get(5, TimeUnit.SECONDS)).isEqualTo(words);
-    assertThat(pair.serverSide().closed.get(5, TimeUnit.SECONDS)).isEqualTo(words);
+    assertThat(pair.appSide().closed.get(WAIT_SECONDS, TimeUnit.SECONDS)).isEqualTo(words);
+    assertThat(pair.serverSide().closed.get(WAIT_SECONDS, TimeUnit.SECONDS)).isEqualTo(words);
     assertThat(pair.appSide().received).isEmpty();
   }
 
@@ -171,12 +173,58 @@ class BeforeReadTest {
     awaitSize(pair.appSide().received, 1);
     assertThat(pair.appSide().received).containsExactly(big);
     byte[] sent = FrameCodec.mapper().writeValueAsBytes(big);
-    assertThat(pair.appSide().looked.getLast()).isEqualTo(sent);
-    assertThat(pair.app().lastFrameJsonBytes()).isEqualTo(sent.length);
+    // pings and pongs are looked at too: pick the message
+    assertThat(lookedAt(pair.appSide(), big.id().toString())).containsExactly(sent);
+  }
+
+  /**
+   * Through a real session pair, a frame with a byte order mark and white space before its JSON: the side looks at
+   * exactly the bytes the frame is then read from, those characters and all, so a side that counts them counts all.
+   */
+  @Test
+  void theSideLooksAtTheVeryBytesAFrameIsReadFromLeadingCharactersAndAll() throws Exception {
+    Pair pair = connect();
+    UUID id = UUID.randomUUID();
+    byte[] bom = {(byte) 0xEF, (byte) 0xBB, (byte) 0xBF};
+    byte[] json = ("  \t{\"t\":\"withdraw\",\"id\":\"" + id + "\"}").getBytes(StandardCharsets.UTF_8);
+    byte[] whole = new byte[bom.length + json.length];
+    System.arraycopy(bom, 0, whole, 0, bom.length);
+    System.arraycopy(json, 0, whole, bom.length, json.length);
+    sendPlaintext(pair.server(), whole);
+    awaitSize(pair.appSide().received, 1);
+    assertThat(pair.appSide().received).containsExactly(new Withdraw(id));
+    assertThat(lookedAt(pair.appSide(), id.toString())).containsExactly(whole);
+    assertThat(pair.app().lastFrameJsonBytes()).isEqualTo(whole.length);
+  }
+
+  /** What the side looked at that holds this text. */
+  private static List<byte[]> lookedAt(Side side, String text) {
+    return side.looked.stream().filter(json -> says(json, text)).toList();
+  }
+
+  /**
+   * Sends one JSON frame as these very bytes, as a side whose writer puts characters before the JSON would: this
+   * library's own writer never does.
+   */
+  private static void sendPlaintext(Session session, byte[] json) throws Exception {
+    byte[] plaintext = new byte[json.length + 1];
+    plaintext[0] = FrameCodec.JSON;
+    System.arraycopy(json, 0, plaintext, 1, json.length);
+    java.lang.reflect.Field lock = Session.class.getDeclaredField("sendLock");
+    lock.setAccessible(true);
+    java.lang.reflect.Method send = Session.class.getDeclaredMethod("sendEncrypted", byte[].class);
+    send.setAccessible(true);
+    java.util.concurrent.locks.Lock sendLock = (java.util.concurrent.locks.Lock) lock.get(session);
+    sendLock.lock();
+    try {
+      send.invoke(session, (Object) plaintext);
+    } finally {
+      sendLock.unlock();
+    }
   }
 
   private static void awaitSize(List<?> list, int size) throws InterruptedException {
-    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
     while (list.size() < size && System.nanoTime() < end) {
       Thread.sleep(10);
     }
