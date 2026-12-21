@@ -171,6 +171,12 @@ protocol module):
 
 ## Changes
 
+- **0.3.1:** after a connection that has gone silent, the protocol module's own WebSocket dialler connects again at
+  once. Since 0.2.4 it waited up to 2 seconds for the other side's close, which a silent connection never sends. The
+  old connection still has those 2 seconds to receive the other side's close, so the other side still reads the last
+  message this side sent. New tests also check two things: a side that does not look at frames before they are read
+  still takes large JSON frames whole; a side that does look sees the same bytes the frame is then read from,
+  including white space or a byte order mark before the JSON.
 - **0.3.0:** the protocol module lets a side look at each JSON frame before it is read, so it can count it first: a
   frame of many tiny records costs many times its text once it is read. `SessionListener.beforeRead` gets the frame's
   bytes and may refuse it unread. A refused message or answer is answered to its sender in words, as too large (it
