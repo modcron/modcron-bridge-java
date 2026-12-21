@@ -3,6 +3,8 @@ package com.modcron.bridge.protocol.session;
 import com.modcron.bridge.protocol.Chunk;
 import com.modcron.bridge.protocol.Frame;
 import com.modcron.bridge.protocol.Frame.Hello;
+import java.util.Objects;
+import java.util.UUID;
 
 /**
  * What a session tells its side. Called on the thread that delivers the connection's messages, one at a time and in
@@ -24,6 +26,77 @@ public interface SessionListener {
    * @param frame the frame
    */
   void frame(Session session, Frame frame);
+
+  /**
+   * A whole JSON frame has arrived and is about to be read: its side may count it first, and refuse it before anything
+   * is built from it (a frame of many tiny records costs many times its text once it is read). The default reads
+   * everything.
+   *
+   * <p>A refused message or answer is never read: {@link #refused(Session, UUID, Refusal)} is told its id. Any other
+   * refused frame ends the session, with the refusal's words.
+   *
+   * <p>Called on the thread that delivers the connection's messages, one frame at a time, as the other methods are.
+   * The array is the reader's own buffer, passed without a copy: the frame is read from these very bytes after this
+   * returns, so they must not be kept or changed. If it throws, the session ends, as when any other method here
+   * throws ("this side failed: …").
+   *
+   * @param session the session
+   * @param json the frame's JSON, exactly the bytes it is read from if it is not refused
+   * @return null to read it, or why not
+   */
+  default Refusal beforeRead(Session session, byte[] json) {
+    return null;
+  }
+
+  /**
+   * A message or answer was refused by {@link #beforeRead(Session, byte[])} and not read. The default sends the other
+   * side an {@code ack} with the refusal's result and words, on a thread of its own; the message's attachment chunks
+   * still come, to {@link #chunk(Session, Chunk)}, and are its side's to drop. The default starts a thread for each
+   * refusal, in no set order: a side that refuses often sends through an ordered sender of its own, as the app
+   * library's intake does.
+   *
+   * <p>A message refused {@link Frame.Result#BUSY} comes again, with the same id and its chunks, on the same session
+   * or a later one: a side that drops the chunks of a refused id stops dropping them when the message comes again.
+   *
+   * @param session the session
+   * @param id the message's id
+   * @param refusal the refusal
+   */
+  default void refused(Session session, UUID id, Refusal refusal) {
+    // never written on the reading thread (see Session): a reader waiting to write cannot read
+    Thread.ofVirtual().name("modcron-bridge-refusal").start(() -> {
+      try {
+        session.send(new Frame.Ack(id, refusal.result(), refusal.words()));
+      } catch (SessionClosed e) {
+        // nobody to tell
+      }
+    });
+  }
+
+  /**
+   * Why a frame is not read.
+   *
+   * @param result what the other side is told: {@link Frame.Result#TOO_LARGE} for never, {@link Frame.Result#BUSY}
+   *     for not now, or {@link Frame.Result#REFUSED}
+   * @param words why, for the other side
+   */
+  record Refusal(Frame.Result result, String words) {
+    /**
+     * Checks it.
+     *
+     * @param result what the other side is told; not taken or repeat
+     * @param words why, not blank
+     */
+    public Refusal {
+      Objects.requireNonNull(result, "result");
+      if (result == Frame.Result.TAKEN || result == Frame.Result.REPEAT) {
+        throw new IllegalArgumentException("a refusal is not " + result.wire());
+      }
+      if (words == null || words.isBlank()) {
+        throw new IllegalArgumentException("a refusal says why");
+      }
+    }
+  }
 
   /**
    * An attachment chunk arrived.

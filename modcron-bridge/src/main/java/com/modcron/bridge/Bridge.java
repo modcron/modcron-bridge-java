@@ -691,6 +691,11 @@ public final class Bridge implements AutoCloseable {
     }
 
     @Override
+    public void refused(Session session, UUID id, SessionListener.Refusal refusal) {
+      intake.refused(session, id, refusal.result(), refusal.words());
+    }
+
+    @Override
     public void chunk(Session session, Chunk chunk) {
       intake.chunk(session, chunk);
     }

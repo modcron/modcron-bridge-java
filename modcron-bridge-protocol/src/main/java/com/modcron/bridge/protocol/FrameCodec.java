@@ -1,13 +1,14 @@
 package com.modcron.bridge.protocol;
 
 import com.modcron.bridge.protocol.noise.NoiseTransport;
-import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -104,6 +105,76 @@ public final class FrameCodec {
   }
 
   /**
+   * Reads one whole JSON frame.
+   *
+   * @param json the frame's JSON, as {@link Reader#readUnparsed(byte[])} gave it
+   * @return the frame
+   * @throws ProtocolViolation if it does not read
+   */
+  public static Frame parse(byte[] json) {
+    try {
+      return MAPPER.readValue(json, Frame.class);
+    } catch (JacksonException e) {
+      throw new ProtocolViolation("a frame that does not read: " + e.getOriginalMessage(), e);
+    }
+  }
+
+  /**
+   * Reads only the kind and the id of a JSON frame, without building it: a streaming scan with the same mapper that
+   * {@link #parse(byte[])} uses, which skips everything else. A frame of tiny records costs many times its text when
+   * it is built; this costs next to nothing beyond the bytes. Where a key comes twice it takes what the parse takes:
+   * the first {@code "t"} (the kind decides what the frame is read as) and the last {@code "id"}.
+   *
+   * @param json the frame's JSON
+   * @return its kind ({@code "msg"}, {@code "answer"} and so on) and id, each null when it has none
+   * @throws ProtocolViolation if it is not a JSON object
+   */
+  public static Peek peek(byte[] json) {
+    String type = null;
+    UUID id = null;
+    try (JsonParser parser = MAPPER.createParser(json)) {
+      if (parser.nextToken() != JsonToken.START_OBJECT) {
+        throw new ProtocolViolation("a frame that is not a JSON object");
+      }
+      for (String name = parser.nextName(); name != null; name = parser.nextName()) {
+        JsonToken value = parser.nextToken();
+        if (name.equals("t") && value == JsonToken.VALUE_STRING && type == null) {
+          type = parser.getString();
+        } else if (name.equals("id")) {
+          id = value == JsonToken.VALUE_STRING ? uuid(parser.getString()) : null;
+          parser.skipChildren();
+        } else {
+          parser.skipChildren();
+        }
+      }
+    } catch (JacksonException e) {
+      throw new ProtocolViolation("a frame that does not read: " + e.getOriginalMessage(), e);
+    }
+    return new Peek(type, id);
+  }
+
+  private static UUID uuid(String text) {
+    try {
+      return UUID.fromString(text);
+    } catch (IllegalArgumentException e) {
+      return null;
+    }
+  }
+
+  /**
+   * What {@link #peek(byte[])} found.
+   *
+   * @param type the frame's kind, its {@code "t"}, or null
+   * @param id its {@code "id"}, or null when it has none or it is not a UUID
+   */
+  public record Peek(String type, UUID id) {
+    /** {@return whether it is a message or an answer: a frame that is acknowledged} */
+    public boolean isMessage() {
+      return "msg".equals(type) || "answer".equals(type);
+    }
+  }
+
+  /**
    * Writes a chunk as one transport plaintext.
    *
    * @param chunk the chunk, with at most {@link #MAX_CHUNK_DATA_BYTES} of data
@@ -148,7 +219,9 @@ public final class FrameCodec {
    */
   public static final class Reader {
     private final long maxJsonBytes;
-    private ByteArrayOutputStream pending;
+    // the parts as they came, kind byte and all: joined once, when the last one is in
+    private List<byte[]> pending;
+    private long pendingBytes;
     private int lastJsonBytes;
 
     /**
@@ -168,6 +241,20 @@ public final class FrameCodec {
      * @throws ProtocolViolation if it cannot be read
      */
     public Object read(byte[] plaintext) {
+      Object read = readUnparsed(plaintext);
+      return read instanceof byte[] json ? parse(json) : read;
+    }
+
+    /**
+     * Reads one plaintext, but leaves a whole JSON frame unread, so that its side can look at it first (count it, or
+     * refuse it) and then {@link FrameCodec#parse(byte[]) parse} it.
+     *
+     * @param plaintext a decrypted transport message
+     * @return a JSON frame's bytes ({@code byte[]}), a {@link Chunk}, or {@code null} when a JSON frame is not complete
+     *     yet
+     * @throws ProtocolViolation if it cannot be read
+     */
+    public Object readUnparsed(byte[] plaintext) {
       if (plaintext.length == 0) {
         throw new ProtocolViolation("an empty frame");
       }
@@ -186,11 +273,10 @@ public final class FrameCodec {
             json = Arrays.copyOfRange(plaintext, 1, plaintext.length);
           } else {
             append(plaintext);
-            json = pending.toByteArray();
-            pending = null;
+            json = joined();
           }
           lastJsonBytes = json.length;
-          yield parse(json);
+          yield json;
         }
         case BINARY -> chunk(plaintext);
         default -> throw new ProtocolViolation("unknown frame kind 0x" + Integer.toHexString(kind & 0xff));
@@ -204,21 +290,26 @@ public final class FrameCodec {
 
     private void append(byte[] plaintext) {
       if (pending == null) {
-        pending = new ByteArrayOutputStream();
+        pending = new ArrayList<>();
+        pendingBytes = 0;
       }
-      if (pending.size() + plaintext.length - 1 > maxJsonBytes) {
+      if (pendingBytes + plaintext.length - 1 > maxJsonBytes) {
         throw new ProtocolViolation(maxJsonBytes == MAX_JSON_BYTES ? "JSON part over 16 MB"
             : "a JSON frame longer than " + maxJsonBytes + " bytes");
       }
-      pending.write(plaintext, 1, plaintext.length - 1);
+      pending.add(plaintext);
+      pendingBytes += plaintext.length - 1;
     }
 
-    private static Frame parse(byte[] json) {
-      try {
-        return MAPPER.readValue(json, Frame.class);
-      } catch (JacksonException e) {
-        throw new ProtocolViolation("a frame that does not read: " + e.getOriginalMessage(), e);
+    private byte[] joined() {
+      byte[] json = new byte[(int) pendingBytes];
+      int at = 0;
+      for (byte[] part : pending) {
+        System.arraycopy(part, 1, json, at, part.length - 1);
+        at += part.length - 1;
       }
+      pending = null;
+      return json;
     }
 
     private static Chunk chunk(byte[] plaintext) {

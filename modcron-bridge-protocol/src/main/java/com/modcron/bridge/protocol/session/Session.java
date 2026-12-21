@@ -291,7 +291,10 @@ public final class Session {
       if (state == State.HANDSHAKE) {
         handshakeMessage(bytes);
       } else {
-        Object read = reader.read(transport.decrypt(bytes));
+        Object read = reader.readUnparsed(transport.decrypt(bytes));
+        if (read instanceof byte[] json) {
+          read = readOrRefuse(json);
+        }
         if (read instanceof Frame frame) {
           frame(frame);
         } else if (read instanceof Chunk chunk) {
@@ -310,6 +313,23 @@ public final class Session {
       // session open and silent until the liveness timeout
       close("this side failed: " + e);
     }
+  }
+
+  /** {@return the frame, or null when its side refused it before it was read} */
+  private Frame readOrRefuse(byte[] json) {
+    SessionListener.Refusal refusal = listener.beforeRead(this, json);
+    if (refusal == null) {
+      // the very bytes the listener saw
+      return FrameCodec.parse(json);
+    }
+    FrameCodec.Peek peek = FrameCodec.peek(json);
+    if (peek.isMessage() && peek.id() != null) {
+      requireOpen();
+      listener.refused(this, peek.id(), refusal);
+    } else {
+      close("a frame refused before it was read: " + refusal.words());
+    }
+    return null;
   }
 
   /**

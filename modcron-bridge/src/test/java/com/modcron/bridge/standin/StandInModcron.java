@@ -56,6 +56,7 @@ public final class StandInModcron implements AutoCloseable {
   private final List<String> closeReasons = new CopyOnWriteArrayList<>();
   private final AtomicLong taken = new AtomicLong();
   private volatile String answerBusyTo;
+  private volatile java.util.function.Function<byte[], SessionListener.Refusal> beforeRead = json -> null;
   private final AtomicLong busyAnswered = new AtomicLong();
   private volatile Session current;
   private final List<Frame.Ack> acksSeen = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -330,6 +331,15 @@ public final class StandInModcron implements AutoCloseable {
   }
 
   /**
+   * For a test: judges every JSON frame from the app before it is read, as a Modcron that counts what it is sent.
+   *
+   * @param judge gives null to read it, or a refusal
+   */
+  public void refuseBeforeReading(java.util.function.Function<byte[], SessionListener.Refusal> judge) {
+    beforeRead = judge;
+  }
+
+  /**
    * For a test: answers {@code busy} to every message from the app to this name, without attachments, as a Modcron
    * whose Bridge In for it cannot take more; null takes them again.
    *
@@ -410,6 +420,16 @@ public final class StandInModcron implements AutoCloseable {
         }
         default -> intake.frame(session, frame);
       }
+    }
+
+    @Override
+    public SessionListener.Refusal beforeRead(Session session, byte[] json) {
+      return beforeRead.apply(json);
+    }
+
+    @Override
+    public void refused(Session session, UUID id, SessionListener.Refusal refusal) {
+      intake.refused(session, id, refusal.result(), refusal.words());
     }
 
     @Override

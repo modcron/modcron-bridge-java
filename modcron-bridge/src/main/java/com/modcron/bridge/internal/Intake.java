@@ -210,6 +210,21 @@ public final class Intake implements AutoCloseable {
   }
 
   /**
+   * A message or answer was refused before it was read: as one that is too large, its attachment chunks are dropped
+   * as they come, and the other side is told in words.
+   *
+   * @param session the session it came on
+   * @param id its id
+   * @param result what the other side is told
+   * @param words why
+   */
+  public void refused(Session session, UUID id, Result result, String words) {
+    Inflow inflow = inflows.computeIfAbsent(session, s -> new Inflow());
+    inflow.skipping.add(id);
+    send(session, null, new Ack(id, result, words));
+  }
+
+  /**
    * An attachment chunk arrived.
    *
    * @param session the session it came on
@@ -295,6 +310,8 @@ public final class Intake implements AutoCloseable {
   }
 
   private void arrived(Session session, Inflow inflow, Frame frame, List<AttachmentInfo> infos, UUID id) {
+    // sent again (refused busy before it was read): every chunk of the earlier send came before this frame
+    inflow.skipping.remove(id);
     long arrival = System.nanoTime();
     for (AttachmentInfo info : infos) {
       if (info.size() < 0 || info.size() > AttachmentInfo.MAX_SIZE) {

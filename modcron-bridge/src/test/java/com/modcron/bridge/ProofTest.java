@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.modcron.bridge.protocol.Frame;
 import com.modcron.bridge.protocol.pairing.PairingWords;
+import com.modcron.bridge.protocol.session.SessionListener;
 import com.modcron.bridge.protocol.session.Timing;
 import com.modcron.bridge.standin.MemoryWire;
 import com.modcron.bridge.standin.StandInModcron;
@@ -521,6 +522,60 @@ class ProofTest {
     }
     awaitTrue(() -> app.status().counts().waiting() == 0);
     assertThat(app.status().counts().failed()).isZero();
+  }
+
+  /**
+   * A side that counts each frame before reading it, as a Modcron does, refuses one: the app gives it up in words and
+   * never sends it again, its attachment's chunks are dropped on the way in, and the messages after it are taken.
+   */
+  @Test
+  void aMessageRefusedBeforeItIsReadIsGivenUpInWordsAndTheNextIsTaken() throws Exception {
+    pairAndStart(settings());
+    List<String> givenUp = new CopyOnWriteArrayList<>();
+    app.addListener(new BridgeListener() {
+      @Override
+      public void givenUp(UUID messageId, String name, String words) {
+        givenUp.add(messageId + " " + name + ": " + words);
+      }
+    });
+    String never = "never: the value built from it would need more working memory than this server can hold";
+    modcron.refuseBeforeReading(json -> new String(json, java.nio.charset.StandardCharsets.UTF_8).contains("counted")
+        ? new SessionListener.Refusal(Frame.Result.TOO_LARGE, never) : null);
+    Path file = dir.resolve("doc.bin");
+    Files.write(file, new byte[300_000]);
+    UUID refused = app.send(new Document("counted"), new Attachment("counted.bin", "application/octet-stream", file));
+    app.send(new Document("fine"), new Attachment("fine.bin", "application/octet-stream", file));
+    awaitTrue(() -> flows.documents.stream().anyMatch(d -> d.startsWith("fine.bin")));
+    awaitTrue(() -> givenUp.size() == 1);
+    assertThat(givenUp).containsExactly(refused + " document: " + never);
+    assertThat(flows.documents).noneMatch(d -> d.startsWith("counted.bin"));
+    awaitTrue(() -> app.status().counts().waiting() == 0);
+    assertThat(app.status().counts().failed()).isEqualTo(1);
+    assertThat(app.status().isUp()).isTrue();
+    assertThat(modcron.closeReasons()).isEmpty();
+  }
+
+  /**
+   * Refused busy before it was read, a message with an attachment is sent again with the same id: its attachment is
+   * taken whole that time, not dropped as the first send's was.
+   */
+  @Test
+  void aMessageRefusedBusyBeforeItIsReadIsTakenWithItsAttachmentWhenItIsSentAgain() throws Exception {
+    pairAndStart(settings());
+    java.util.concurrent.atomic.AtomicInteger refusals = new java.util.concurrent.atomic.AtomicInteger();
+    modcron.refuseBeforeReading(json -> new String(json, java.nio.charset.StandardCharsets.UTF_8).contains("later")
+        && refusals.getAndIncrement() == 0 ? new SessionListener.Refusal(Frame.Result.BUSY, "not now: no room") : null);
+    Path file = dir.resolve("doc.bin");
+    byte[] data = new byte[300_000];
+    new Random(30).nextBytes(data);
+    Files.write(file, data);
+    app.send(new Document("later"), new Attachment("later.bin", "application/octet-stream", file));
+    awaitTrue(() -> flows.documents.stream().anyMatch(d -> d.startsWith("later.bin")));
+    assertThat(flows.documents).containsExactly("later.bin 300000 " + sha256(file));
+    assertThat(refusals.get()).isEqualTo(2);
+    awaitTrue(() -> app.status().counts().waiting() == 0);
+    assertThat(app.status().counts().failed()).isZero();
+    assertThat(modcron.closeReasons()).isEmpty();
   }
 
   @Test
