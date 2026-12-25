@@ -49,7 +49,6 @@ import tools.jackson.databind.node.ObjectNode;
  * oldest segment is compacted by copying what still waits into the newest.
  */
 public final class Outbox implements AutoCloseable {
-  /** Thrown when the outbox is full. */
   public static final class Full extends Exception {
     private static final long serialVersionUID = 1L;
 
@@ -73,7 +72,6 @@ public final class Outbox implements AutoCloseable {
       return header instanceof Frame.Msg msg ? msg.to() : null;
     }
 
-    /** {@return whether it is an answer to a call} */
     public boolean isAnswer() {
       return header instanceof Frame.Answer;
     }
@@ -339,12 +337,6 @@ public final class Outbox implements AutoCloseable {
     return live.values().stream().map(l -> l.entry).sorted(Comparator.comparingLong(Entry::seq)).toList();
   }
 
-  /**
-   * Whether a message is still waiting.
-   *
-   * @param id the message id
-   * @return whether it is
-   */
   public synchronized boolean contains(UUID id) {
     return live.containsKey(id);
   }
@@ -354,12 +346,10 @@ public final class Outbox implements AutoCloseable {
     return liveMessages;
   }
 
-  /** {@return how many bytes of events wait} */
   public synchronized long waitingBytes() {
     return liveBytes;
   }
 
-  /** {@return how many segment files there are} */
   public synchronized int segmentCount() {
     return segments.size();
   }

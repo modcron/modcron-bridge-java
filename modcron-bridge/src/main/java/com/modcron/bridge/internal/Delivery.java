@@ -307,12 +307,10 @@ public final class Delivery implements AutoCloseable {
     return lastOffers;
   }
 
-  /** {@return the most bytes that were in flight at once} */
   public synchronized long highestInFlightBytes() {
     return highestInFlightBytes;
   }
 
-  /** {@return the bytes in flight now} */
   public synchronized long inFlightBytes() {
     return inFlightBytes;
   }
@@ -519,7 +517,8 @@ public final class Delivery implements AutoCloseable {
     return lanes.computeIfAbsent(name, n -> new Lane(n, firstBusyWait));
   }
 
-  // ---- the sending thread ----
+  // the sending thread
+
 
   private void sendLoop() {
     while (true) {

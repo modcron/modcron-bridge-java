@@ -117,7 +117,6 @@ public final class SeenIds implements AutoCloseable {
     return new Mark(file, end);
   }
 
-  /** {@return how many ids are remembered} */
   public synchronized int size() {
     return seen.size();
   }

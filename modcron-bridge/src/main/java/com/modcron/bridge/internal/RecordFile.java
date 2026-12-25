@@ -135,7 +135,6 @@ final class RecordFile implements AutoCloseable {
     return end;
   }
 
-  /** Reads a slice back. */
   synchronized byte[] read(long position, int length) {
     byte[] data = new byte[length];
     try {

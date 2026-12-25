@@ -171,7 +171,6 @@ public final class PairingFile implements Pairing {
     }
   }
 
-  /** {@return this side's stable id} */
   public synchronized String sideId() {
     return sideId;
   }
