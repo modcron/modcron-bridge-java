@@ -168,7 +168,12 @@
             <showWarnings>true</showWarnings>
             <failOnWarning>true</failOnWarning>
             <compilerArgs>
+              <!-- -Xlint:all includes dangling-doc-comments, and failOnWarning makes every warning fail the build.
+                   Error Prone is at work, and with a processor javac can miss a doc comment that stands on
+                   nothing: DocCommentsAttachedTest (one per module) compiles the sources again without it.
+                   -Xdoclint:reference fails the build on a doc link that leads nowhere. -->
               <arg>-Xlint:all,-processing</arg>
+              <arg>-Xdoclint:reference</arg>
               <arg>-XDcompilePolicy=simple</arg>
               <arg>--should-stop=ifError=FLOW</arg>
               <arg>-Xplugin:ErrorProne</arg>
