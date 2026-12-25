@@ -111,8 +111,9 @@ public final class Delivery implements AutoCloseable {
     final long bytes;
     final Call call;
     boolean inFlight;
-    /** How many times the other side answered it {@code busy}, and its name. */
+    /** How many times the other side answered it {@code busy}. */
     int busyAnswers;
+    /** The name of the side that last answered it {@code busy}. */
     String busyFrom;
 
     Item(UUID id, long seq, String lane, long bytes, Call call) {

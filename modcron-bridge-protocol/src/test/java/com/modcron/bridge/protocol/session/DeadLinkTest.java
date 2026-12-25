@@ -72,8 +72,8 @@ class DeadLinkTest {
         }
         assertThat(acceptedNanos).as("connections opened").hasSizeGreaterThanOrEqualTo(2);
         long gapMillis = TimeUnit.NANOSECONDS.toMillis(acceptedNanos.get(1) - acceptedNanos.get(0));
-        // silence noticed after 400 ms (checked every 100 ms), then at most 100 ms before the next dial: well under
-        // the 2 seconds a close waits for the other side's answer
+        // silence noticed after 400 ms (the check runs every 33 ms), then at most 100 ms before the next dial: well
+        // under the 2 seconds a close waits for the other side's answer
         assertThat(gapMillis).as("milliseconds from one connection to the next").isLessThan(1_500);
       } finally {
         connector.close();
