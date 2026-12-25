@@ -518,8 +518,6 @@ public final class Delivery implements AutoCloseable {
   }
 
   // the sending thread
-
-
   private void sendLoop() {
     while (true) {
       Item item;
