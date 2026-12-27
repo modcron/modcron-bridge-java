@@ -532,7 +532,8 @@ class ProofTest {
     modcron.start();
     java.util.function.Supplier<String> seen = () -> flows.signups.size() + " of 5000 arrived; app waiting "
         + app.status().counts().waiting() + "; link " + (app.status().isUp() ? "up" : "down");
-    Duration within = Duration.ofSeconds(10);
+    // a busy build machine replays about 400 events a second, so 5,000 need about 13 s
+    Duration within = Duration.ofSeconds(30);
     awaitTrue(() -> flows.signups.size() == 5_000, seen, within);
     for (int i = 0; i < 5_000; i++) {
       assertThat(flows.signups.get(i).get("seq").asInt()).isEqualTo(i);
