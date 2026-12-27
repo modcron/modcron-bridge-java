@@ -294,6 +294,28 @@ class BridgeTest {
     assertThat(heard).containsExactly("first up", "first down");
   }
 
+  /**
+   * Waits up to {@code within} for the condition. Each second it prints what {@code seen} reports, so a slow run shows
+   * whether the count was still climbing or stuck; on failure the message carries the last report.
+   */
+  static void awaitTrue(java.util.function.BooleanSupplier condition, java.util.function.Supplier<String> seen,
+      Duration within) throws InterruptedException {
+    long start = System.nanoTime();
+    long end = start + within.toNanos();
+    long nextReport = start + TimeUnit.SECONDS.toNanos(1);
+    while (!condition.getAsBoolean()) {
+      long now = System.nanoTime();
+      if (now > end) {
+        throw new AssertionError("condition not met within " + within.toSeconds() + " s; seen: " + seen.get());
+      }
+      if (now > nextReport) {
+        System.err.println("waiting " + TimeUnit.NANOSECONDS.toSeconds(now - start) + " s; seen: " + seen.get());
+        nextReport += TimeUnit.SECONDS.toNanos(1);
+      }
+      Thread.sleep(10);
+    }
+  }
+
   static void awaitTrue(java.util.function.BooleanSupplier condition) throws InterruptedException {
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
     while (!condition.getAsBoolean()) {

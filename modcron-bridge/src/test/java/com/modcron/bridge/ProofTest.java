@@ -530,11 +530,14 @@ class ProofTest {
 
     modcron = standIn(settings());
     modcron.start();
-    awaitTrue(() -> flows.signups.size() == 5_000);
+    java.util.function.Supplier<String> seen = () -> flows.signups.size() + " of 5000 arrived; app waiting "
+        + app.status().counts().waiting() + "; link " + (app.status().isUp() ? "up" : "down");
+    Duration within = Duration.ofSeconds(10);
+    awaitTrue(() -> flows.signups.size() == 5_000, seen, within);
     for (int i = 0; i < 5_000; i++) {
       assertThat(flows.signups.get(i).get("seq").asInt()).isEqualTo(i);
     }
-    awaitTrue(() -> app.status().counts().waiting() == 0);
+    awaitTrue(() -> app.status().counts().waiting() == 0, seen, within);
     assertThat(app.status().counts().failed()).isZero();
   }
 
