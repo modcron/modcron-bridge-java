@@ -58,6 +58,7 @@ public final class StandInModcron implements AutoCloseable {
   private volatile String answerBusyTo;
   private volatile java.util.function.Function<byte[], SessionListener.Refusal> beforeRead = json -> null;
   private final AtomicLong busyAnswered = new AtomicLong();
+  private final java.util.Map<UUID, Integer> chunks = new java.util.concurrent.ConcurrentHashMap<>();
   private volatile Session current;
   private final List<Frame.Ack> acksSeen = new java.util.concurrent.CopyOnWriteArrayList<>();
   private volatile CompletableFuture<Hello> up = new CompletableFuture<>();
@@ -359,6 +360,15 @@ public final class StandInModcron implements AutoCloseable {
     return acksSeen;
   }
 
+  /**
+   * {@return how many attachment chunks of a message have come, taken or dropped}
+   *
+   * @param id the message id
+   */
+  public int chunksOf(UUID id) {
+    return chunks.getOrDefault(id, 0);
+  }
+
   /** Drops the connection as a network failure would. */
   public void cut() {
     wire.cut();
@@ -434,6 +444,7 @@ public final class StandInModcron implements AutoCloseable {
 
     @Override
     public void chunk(Session session, Chunk chunk) {
+      chunks.merge(chunk.messageId(), 1, Integer::sum);
       intake.chunk(session, chunk);
     }
 

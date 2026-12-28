@@ -177,6 +177,7 @@ class ProofTest {
   @TempDir Path dir;
   private Bridge app;
   private StandInModcron modcron;
+  private MemoryWire wire;
   private final Flows flows = new Flows();
   private final AppHandlers appHandlers = new AppHandlers();
   private final TestClock clock = new TestClock();
@@ -198,7 +199,8 @@ class ProofTest {
   }
 
   private StandInModcron standIn(StandInModcron.Settings settings) {
-    return new StandInModcron(settings, new MemoryWire(() -> app, 20), flows);
+    wire = new MemoryWire(() -> app, 20);
+    return new StandInModcron(settings, wire, flows);
   }
 
   private StandInModcron.Settings settings() {
@@ -597,6 +599,95 @@ class ProofTest {
     awaitTrue(() -> app.status().counts().waiting() == 0);
     assertThat(app.status().counts().failed()).isEqualTo(1);
     assertThat(app.status().isUp()).isTrue();
+    assertThat(modcron.closeReasons()).isEmpty();
+  }
+
+  /**
+   * The refusal comes back before the app has read the attachment to send it, and the outbox has deleted the file by
+   * then: the message is given up once, in the other side's words, and the connection stays.
+   */
+  @Test
+  void aMessageRefusedBeforeItsAttachmentIsSentIsGivenUpOnceAndTheConnectionStays() throws Exception {
+    pairAndStart(settings());
+    List<String> givenUp = new CopyOnWriteArrayList<>();
+    app.addListener(new BridgeListener() {
+      @Override
+      public void givenUp(UUID messageId, String name, String words) {
+        givenUp.add(messageId + " " + name + ": " + words);
+      }
+    });
+    modcron.refuseBeforeReading(json -> new String(json, java.nio.charset.StandardCharsets.UTF_8).contains("counted")
+        ? new SessionListener.Refusal(Frame.Result.TOO_LARGE, "never: no room") : null);
+    wire.holdAppMessagesUntil(() -> !givenUp.isEmpty());
+    Path file = dir.resolve("doc.bin");
+    Files.write(file, new byte[300_000]);
+    UUID refused = app.send(new Document("counted"), new Attachment("counted.bin", "application/octet-stream", file));
+    app.send(new Document("fine"), new Attachment("fine.bin", "application/octet-stream", file));
+    awaitTrue(() -> flows.documents.stream().anyMatch(d -> d.startsWith("fine.bin")));
+    awaitTrue(() -> app.status().counts().waiting() == 0);
+    assertThat(givenUp).containsExactly(refused + " document: never: no room");
+    assertThat(app.status().counts().failed()).isEqualTo(1);
+    assertThat(modcron.closeReasons()).isEmpty();
+  }
+
+  /** Refused while its first attachment is on its way, a message's other chunks are not sent. */
+  @Test
+  void theRestOfAMessageRefusedWhileItsAttachmentsAreSentIsLeftOut() throws Exception {
+    pairAndStart(settings());
+    List<String> givenUp = new CopyOnWriteArrayList<>();
+    app.addListener(new BridgeListener() {
+      @Override
+      public void givenUp(UUID messageId, String name, String words) {
+        givenUp.add(messageId + " " + name + ": " + words);
+      }
+    });
+    // the frame and its first chunk go; the refusal is said while the second chunk is being sent, and that send
+    // completes once the app has given the message up
+    java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
+    CountDownLatch secondChunk = new CountDownLatch(1);
+    modcron.refuseBeforeReading(json -> {
+      if (!new String(json, java.nio.charset.StandardCharsets.UTF_8).contains("counted")) {
+        return null;
+      }
+      try {
+        assertThat(secondChunk.await(10, TimeUnit.SECONDS)).isTrue();
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+      return new SessionListener.Refusal(Frame.Result.TOO_LARGE, "never: no room");
+    });
+    wire.holdAppMessagesUntil(() -> {
+      if (asked.incrementAndGet() <= 2) {
+        return true;
+      }
+      secondChunk.countDown();
+      return !givenUp.isEmpty();
+    });
+    Path file = dir.resolve("doc.bin");
+    Files.write(file, new byte[300_000]);
+    UUID refused = app.send(new Document("counted"), new Attachment("one.bin", "application/octet-stream", file),
+        new Attachment("two.bin", "application/octet-stream", file));
+    app.send(new Document("fine"), new Attachment("fine.bin", "application/octet-stream", file));
+    awaitTrue(() -> flows.documents.stream().anyMatch(d -> d.startsWith("fine.bin")));
+    assertThat(modcron.chunksOf(refused)).isEqualTo(2);
+    assertThat(givenUp).containsExactly(refused + " document: never: no room");
+    assertThat(modcron.closeReasons()).isEmpty();
+  }
+
+  /** A caller may delete its file as soon as its call is refused, though the app has not read it to send it yet. */
+  @Test
+  void aCallersFileDeletedOnceItsCallIsRefusedLeavesTheConnectionUp() throws Exception {
+    pairAndStart(settings());
+    modcron.refuseBeforeReading(json -> new String(json, java.nio.charset.StandardCharsets.UTF_8).contains("call.bin")
+        ? new SessionListener.Refusal(Frame.Result.TOO_LARGE, "never: no room") : null);
+    Path file = dir.resolve("call.bin");
+    Files.write(file, new byte[300_000]);
+    wire.holdAppMessagesUntil(() -> !Files.exists(file));
+    assertThatThrownBy(() -> app.call("echo-file", new Check(1), Duration.ofSeconds(5), Check.class,
+        new Attachment("call.bin", "application/octet-stream", file))).isInstanceOf(BridgeRefused.class)
+        .hasMessage("never: no room");
+    Files.delete(file);
+    assertThat(app.call("slow-check", new Check(2), Duration.ofSeconds(5), Check.class)).isEqualTo(new Check(2));
     assertThat(modcron.closeReasons()).isEmpty();
   }
 

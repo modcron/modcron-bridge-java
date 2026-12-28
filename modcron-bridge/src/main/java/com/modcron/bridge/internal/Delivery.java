@@ -115,6 +115,11 @@ public final class Delivery implements AutoCloseable {
     int busyAnswers;
     /** The name of the side that last answered it {@code busy}. */
     String busyFrom;
+    /**
+     * Acknowledged refused or too large, perhaps while its attachments are still being sent: the other side drops the
+     * chunks still to come, and the files may be deleted from now on.
+     */
+    volatile boolean refused;
 
     Item(UUID id, long seq, String lane, long bytes, Call call) {
       this.id = id;
@@ -354,6 +359,8 @@ public final class Delivery implements AutoCloseable {
           }
         }
         default -> {
+          // not for expired: a withdraw can overtake its call, and the other side then waits for all of its chunks
+          item.refused = ack.result() != Frame.Result.EXPIRED;
           items.remove(item.id);
           after = failed(item, ack);
         }
@@ -626,24 +633,33 @@ public final class Delivery implements AutoCloseable {
     on.send(frame);
     for (int index = 0; index < attachments.size(); index++) {
       Path file = item.call != null ? item.call.files.get(index) : outbox.attachmentFile(item.id, index);
-      sendAttachment(on, item.id, index, file, attachments.get(index).size());
+      sendAttachment(on, item, index, file, attachments.get(index).size());
     }
   }
 
-  private static void sendAttachment(Session on, UUID id, int index, Path file, long size) {
+  /** Sends an attachment's chunks; once its message is refused, the rest is left out. */
+  private static void sendAttachment(Session on, Item item, int index, Path file, long size) {
+    if (item.refused) {
+      return;
+    }
     byte[] buffer = new byte[FrameCodec.MAX_CHUNK_DATA_BYTES];
     try (InputStream in = Files.newInputStream(file)) {
       long offset = 0;
       int n;
-      while (offset < size && (n = in.readNBytes(buffer, 0, (int) Math.min(buffer.length, size - offset))) > 0) {
-        on.send(new Chunk(id, index, offset, ByteBuffer.wrap(buffer.clone(), 0, n)));
+      while (!item.refused && offset < size
+          && (n = in.readNBytes(buffer, 0, (int) Math.min(buffer.length, size - offset))) > 0) {
+        on.send(new Chunk(item.id, index, offset, ByteBuffer.wrap(buffer.clone(), 0, n)));
         offset += n;
       }
-      if (offset != size) {
+      if (offset != size && !item.refused) {
         throw new IOException("the file is shorter than when it was attached");
       }
     } catch (IOException e) {
-      throw new UncheckedIOException("cannot read an attachment of " + id + ": " + e.getMessage(), e);
+      if (item.refused) {
+        // the refusal came between the check and the read, and the file went with it
+        return;
+      }
+      throw new UncheckedIOException("cannot read an attachment of " + item.id + ": " + e.getMessage(), e);
     }
   }
 

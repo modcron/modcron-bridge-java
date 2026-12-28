@@ -25,9 +25,9 @@ public final class MemoryWire implements Wire {
   private volatile boolean stopped;
   private volatile Pipe current;
   private Function<Link, Session> sessions;
-  /** For a test: while set, a send of the app's from {@link #holdOn} completes once this holds (at most 10 s). */
+  /** For a test: while set, a send of the app's on a {@link #holdOn} thread completes once this holds (at most 10 s). */
   private volatile java.util.function.BooleanSupplier appSendsDoneWhen;
-  private volatile Thread holdOn;
+  private volatile java.util.function.Predicate<Thread> holdOn = thread -> false;
   /** For a test: while set, the app closing its link waits until this holds (at most 10 s). */
   private volatile java.util.function.BooleanSupplier appCloseWhen;
   /** For a test: the next connection delivers nothing towards the app until this holds (at most 10 s). */
@@ -144,7 +144,19 @@ public final class MemoryWire implements Wire {
    * @param when what must hold before the app's send completes
    */
   public void holdAppSendsUntil(java.util.function.BooleanSupplier when) {
-    holdOn = Thread.currentThread();
+    Thread caller = Thread.currentThread();
+    holdOn = thread -> thread == caller;
+    appSendsDoneWhen = when;
+  }
+
+  /**
+   * For a test: as {@link #holdAppSendsUntil}, for what the app's sending thread sends: its messages and their
+   * attachment chunks. Acknowledgements and pongs go out on other threads and are not held.
+   *
+   * @param when what must hold before a send of the sending thread completes
+   */
+  public void holdAppMessagesUntil(java.util.function.BooleanSupplier when) {
+    holdOn = thread -> thread.getName().equals("modcron-bridge-sender");
     appSendsDoneWhen = when;
   }
 
@@ -321,7 +333,7 @@ public final class MemoryWire implements Wire {
       @Override
       public CompletableFuture<Void> send(ByteBuffer message) {
         java.util.function.BooleanSupplier when =
-            towardsApp || Thread.currentThread() != holdOn ? null : appSendsDoneWhen;
+            towardsApp || !holdOn.test(Thread.currentThread()) ? null : appSendsDoneWhen;
         CompletableFuture<Void> sent = sendNow(message);
         return when == null ? sent
             : sent.thenCompose(v -> CompletableFuture.runAsync(() -> await(when), Thread::startVirtualThread));

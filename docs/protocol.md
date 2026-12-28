@@ -170,7 +170,8 @@ not know one ignores it.
 - **Attachments** travel as `B` chunks after their `msg` or `answer`, attachment by attachment, each in order of
   offset. Chunks of one message are not interleaved with another `msg` or `answer`; other frames may come between
   them. The message counts as received when the last chunk has arrived and every `sha256` matches; a mismatch is
-  acknowledged `refused`.
+  acknowledged `refused`. A message may be acknowledged `refused` or `too-large` before all its chunks have come: the
+  receiver drops those that still come, and the sender may leave out the rest.
 - **Liveness.** Each side sends `ping` after 15 s without sending anything, and answers a `ping` with `pong`. No frame
   for 45 s means the other side is gone: close and, if connecting, reconnect.
 - **Reconnect.** The connecting side retries with backoff: 1 s, doubling to at most 60 s, with ±20 % jitter. A newer
