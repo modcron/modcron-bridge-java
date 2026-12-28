@@ -581,7 +581,7 @@ public final class Intake implements AutoCloseable {
    * Sends an acknowledgement once its mark (if any) is on disk. The handler's worker waits for that before it hands on
    * the next message to its name, so a hard stop can catch at most the message in hand per name with its handler run
    * and its mark not yet on disk (that one is sent again, with the same message id). Workers of several names share a
-   * force.
+   * force. That force is what limits how fast one name takes messages: see {@code docs/notes/take-rate.md}.
    *
    * <p>The acknowledgement itself goes out on a thread of its session's own, never on the caller's: much of it is
    * sent while a message is being read, and a reader that waits to write cannot read. With both sides' connections

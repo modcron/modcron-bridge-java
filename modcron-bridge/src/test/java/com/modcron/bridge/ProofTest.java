@@ -90,6 +90,7 @@ class ProofTest {
     final List<String> documents = new CopyOnWriteArrayList<>();
     volatile CountDownLatch holdSignups = new CountDownLatch(0);
     volatile long signupMillis;
+    final java.util.concurrent.atomic.AtomicInteger signupsStarted = new java.util.concurrent.atomic.AtomicInteger();
 
     @BridgeHandler(name = "slow-check", description = "Checks slowly")
     public Check slowCheck(Check check) throws InterruptedException {
@@ -100,6 +101,7 @@ class ProofTest {
 
     @BridgeHandler(name = "signup", description = "Takes signups")
     public void signup(JsonNode payload) throws InterruptedException {
+      signupsStarted.incrementAndGet();
       holdSignups.await();
       if (signupMillis > 0) {
         Thread.sleep(signupMillis);
@@ -629,7 +631,8 @@ class ProofTest {
     });
     flows.holdSignups = new CountDownLatch(1);
     app.send(new Signup(0, "a@example.com"));
-    Thread.sleep(200);
+    // its first send is noted before it arrives: the 25 hours count from before the clock moves
+    awaitTrue(() -> flows.signupsStarted.get() == 1);
     clock.advance(Duration.ofHours(25));
     modcron.cut();
     awaitTrue(() -> givenUp.size() == 1);
