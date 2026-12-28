@@ -175,6 +175,19 @@ protocol module):
 
 ## Changes
 
+- **0.3.2:** fixes, mainly around refusing, unpairing and closing.
+  - A message refused or too large while its attachments are still being sent is given up once, and the connection
+    stays. Before, it could be given up a second time in misleading words, and the connection closed. The rest of its
+    attachments need not be sent (`docs/protocol.md` says so).
+  - `Bridge.status()` says `UP` from the moment the bridge starts to tell its listeners that it is up, and not before,
+    so code that has seen `UP` can count on a later `down`. Before, an app that unpaired at that moment heard neither
+    `up` nor `down`. A `down` is no longer lost when a newer connection ends before the listeners heard of it.
+  - An unpair that cannot tell the other side now tells listeners `down` with the state `UNPAIRED`.
+  - Closing and unpairing wait at most 1 second for other sends and 1 second for the goodbye, not up to 45 seconds, on
+    a connection that accepts nothing more; the log says when the goodbye is left out. A slow connection gets no more
+    time either. The check for a silent other side no longer waits for its own ping. In a Spring Boot app, the web
+    server's own write timeout decides how long a close can wait.
+  - The README now says how many messages a second one name takes.
 - **0.3.1:** after a connection that has gone silent, the protocol module's own WebSocket dialler connects again at
   once. Since 0.2.4 it waited up to 2 seconds for the other side's close, which a silent connection never sends. The
   old connection still has those 2 seconds to receive the other side's close, so the other side still reads the last
