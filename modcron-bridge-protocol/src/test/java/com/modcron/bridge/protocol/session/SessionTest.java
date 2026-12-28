@@ -267,6 +267,29 @@ class SessionTest {
     assertThat(pair.connecting().otherSideUnpaired()).isFalse();
   }
 
+  /** The answer to the first handshake message may come before the link knows the connecting session. */
+  @Test
+  void anAnswerThatComesBeforeTheConnectingSessionIsKnownIsDelivered() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    MemoryLink[] links = MemoryLink.pair();
+    CompletableFuture<Void> answered = new CompletableFuture<>();
+    links[1].tap = message -> answered.complete(null);
+    Recorder connectingSide = new Recorder();
+    Recorder listeningSide = new Recorder();
+    links[0].deliverTo(Session.listening(links[1], app, listeningSide, hello("investor-site", Kind.APP, 1), timing,
+        scheduler, RANDOM));
+    Session connecting = Session.connecting(links[0], server, connectingSide, hello("modcron-1", Kind.SERVER, 1),
+        timing, scheduler, RANDOM);
+    answered.get(5, TimeUnit.SECONDS);
+    // time for a link that does not wait to drop the answer; well under the 800 ms the handshake may take
+    Thread.sleep(100);
+    links[1].deliverTo(connecting);
+    assertThat(connectingSide.opened.get(5, TimeUnit.SECONDS).name()).isEqualTo("investor-site");
+    assertThat(listeningSide.opened.get(5, TimeUnit.SECONDS).name()).isEqualTo("modcron-1");
+  }
+
   @Test
   void aSideThatUnpairsOverAnOpenSessionSaysSoAndAPlainByeDoesNot() throws Exception {
     MemoryPairing app = new MemoryPairing("investor-site");
