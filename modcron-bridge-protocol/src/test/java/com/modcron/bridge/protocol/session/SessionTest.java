@@ -20,6 +20,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -72,6 +75,11 @@ class SessionTest {
       List<MemoryLink> links) {}
 
   Pair connect(MemoryPairing connecting, Hello connectingHello, MemoryPairing listening, Hello listeningHello) {
+    return connect(connecting, connectingHello, listening, listeningHello, timing);
+  }
+
+  private Pair connect(MemoryPairing connecting, Hello connectingHello, MemoryPairing listening, Hello listeningHello,
+      Timing timing) {
     MemoryLink[] links = MemoryLink.pair();
     Recorder c = new Recorder();
     Recorder l = new Recorder();
@@ -314,6 +322,71 @@ class SessionTest {
     assertThat(second.connecting().saidUnpaired()).isFalse();
   }
 
+  /**
+   * The other side has stopped reading and every buffer is full: the unpair is not held up for as long as a silent
+   * link is kept (30 s here). The bye is left out, the log says so, and the other side learns it at its next connect.
+   */
+  @Test
+  void anUnpairOnALinkThatTakesNothingEndsSoonAndSaysThatItWasNotTold() throws Exception {
+    Timing patient = new Timing(Duration.ofSeconds(10), Duration.ofSeconds(30));
+    for (boolean anotherThreadIsSending : new boolean[] {false, true}) {
+      MemoryPairing app = new MemoryPairing("investor-site");
+      MemoryPairing server = new MemoryPairing("modcron-1");
+      server.paste(app.make(null));
+      Pair pair = connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1),
+          patient);
+      pair.listeningSide().opened.get(5, TimeUnit.SECONDS);
+      pair.connectingSide().opened.get(5, TimeUnit.SECONDS);
+      CompletableFuture<Void> sending = new CompletableFuture<>();
+      pair.links().get(1).onStuckSend = () -> sending.complete(null);
+      pair.links().get(1).stuck = true;
+      if (anotherThreadIsSending) {
+        var unused = Thread.ofVirtual().start(() -> {
+          try {
+            pair.listening().send(new Withdraw(UUID.randomUUID()));
+          } catch (SessionClosed e) {
+            // as it should: the link took nothing until the session closed
+          }
+        });
+        sending.get(5, TimeUnit.SECONDS);
+      }
+      List<String> logged = new CopyOnWriteArrayList<>();
+      Handler handler = new Handler() {
+        @Override
+        public void publish(LogRecord record) {
+          logged.add(record.getLevel() + " " + record.getMessage());
+        }
+
+        @Override
+        public void flush() {}
+
+        @Override
+        public void close() {}
+      };
+      Logger log = Logger.getLogger(Session.class.getName());
+      log.addHandler(handler);
+      long start = System.nanoTime();
+      try {
+        pair.listening().closeUnpaired("unpaired by investor-site");
+      } finally {
+        log.removeHandler(handler);
+      }
+      assertThat(Duration.ofNanos(System.nanoTime() - start)).as("the close, another thread sending: %s",
+          anotherThreadIsSending).isLessThan(Duration.ofSeconds(8));
+      assertThat(pair.listening().saidUnpaired()).isFalse();
+      assertThat(pair.listeningSide().closed.get(5, TimeUnit.SECONDS)).isEqualTo("unpaired by investor-site");
+      assertThat(logged).containsExactly("WARNING bridge: closed without telling the other side why, because the "
+          + "connection accepted nothing more for 1 second: unpaired by investor-site (the other side learns that it "
+          + "was unpaired when its next connection is refused)");
+      pair.connectingSide().closed.get(5, TimeUnit.SECONDS);
+      assertThat(pair.connecting().otherSideUnpaired()).isFalse();
+
+      app.unpair();
+      Pair next = connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
+      assertThat(next.connectingSide().closed.get(5, TimeUnit.SECONDS)).isEqualTo(PairingWords.notPaired("modcron-1"));
+    }
+  }
+
   @Test
   void aVersionMismatchIsRefusedInWordsBothWays() throws Exception {
     for (boolean newerConnects : new boolean[] {true, false}) {
@@ -349,6 +422,22 @@ class SessionTest {
         .contains("the other side is gone: nothing heard for 800 ms");
     assertThat(pair.listeningSide().closed.get(5, TimeUnit.SECONDS))
         .contains("the other side is gone: nothing heard for 800 ms");
+  }
+
+  @Test
+  void aSilentOtherSideIsNoticedInTimeWhileThePingToItWaits() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    Pair pair = connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1),
+        new Timing(Duration.ofSeconds(2), Duration.ofSeconds(4)));
+    pair.listeningSide().opened.get(5, TimeUnit.SECONDS);
+    pair.connectingSide().opened.get(5, TimeUnit.SECONDS);
+    // the other machine is gone, and the connection takes nothing more: the ping after 2 s of quiet waits 4 s
+    pair.links().get(0).gone = true;
+    pair.links().get(1).stuck = true;
+    assertThat(pair.listeningSide().closed.get(15, TimeUnit.SECONDS))
+        .isEqualTo("the other side is gone: nothing heard for 4 s");
   }
 
   @Test

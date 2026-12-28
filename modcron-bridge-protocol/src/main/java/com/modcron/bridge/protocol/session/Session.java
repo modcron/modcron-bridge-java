@@ -22,6 +22,8 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * One connection of a bridge, from this side: the Noise handshake, the pairing checks, the {@code hello}s and the
@@ -38,6 +40,14 @@ public final class Session {
   /** The Noise prologue. It carries no version, so that a mismatch can be refused in words. */
   public static final byte[] PROLOGUE = "modcron-bridge".getBytes(StandardCharsets.US_ASCII);
 
+
+  private static final Logger LOG = Logger.getLogger(Session.class.getName());
+  /**
+   * How long a closing side waits for its other sends to finish, and then as long again for its {@code bye} to go: a
+   * link that takes nothing must not hold up the close. The log line in {@link #close(String, boolean)} says this
+   * time in words: change both.
+   */
+  private static final Duration BYE_LIMIT = Duration.ofSeconds(1);
 
   private enum State { HANDSHAKE, HELLO, OPEN, CLOSED }
 
@@ -230,7 +240,8 @@ public final class Session {
   }
 
   /**
-   * Closes on purpose: sends {@code bye} with the reason (when the transport is up) and closes the link.
+   * Closes on purpose: sends {@code bye} with the reason (when the transport is up) and closes the link. When the
+   * connection accepts nothing more, the {@code bye} is left out after at most 2 seconds, and the log says so.
    *
    * @param reason why, in words
    */
@@ -241,7 +252,8 @@ public final class Session {
   /**
    * Closes on purpose because this side has unpaired: sends {@code bye} with {@code unpaired} and the reason, so that
    * the other side unpairs too, and closes the link. Said only over an open session; otherwise as
-   * {@link #close(String)}.
+   * {@link #close(String)}. When the {@code bye} is left out, {@link #saidUnpaired()} is false, and the other side
+   * learns that it was unpaired only when its next connection is refused.
    *
    * @param reason why, in words (a side that does not know {@code unpaired} shows only these)
    */
@@ -255,24 +267,48 @@ public final class Session {
     }
     if (transport != null) {
       try {
-        if (sendLock.tryLock(1, TimeUnit.SECONDS)) {
-          try {
-            // set before the bye goes: the other side may close as soon as it has it, and the listener, told of that
-            // close on another thread, must already know
-            saidUnpaired = unpaired;
-            send(new Bye(reason, unpaired));
-          } finally {
-            sendLock.unlock();
-          }
+        if (!sayBye(new Bye(reason, unpaired)) && state != State.CLOSED) {
+          saidUnpaired = false;
+          LOG.log(unpaired ? Level.WARNING : Level.INFO, "bridge: closed without telling the other side why, "
+              + "because the connection accepted nothing more for 1 second: " + reason
+              + (unpaired ? " (the other side learns that it was unpaired when its next connection is refused)" : ""));
         }
       } catch (SessionClosed e) {
         // already going: nothing more to say
         saidUnpaired = false;
       } catch (InterruptedException e) {
+        saidUnpaired = false;
         Thread.currentThread().interrupt();
       }
     }
     finish(reason);
+  }
+
+  /** {@return whether the bye went out in time} */
+  private boolean sayBye(Bye bye) throws InterruptedException {
+    if (!sendLock.tryLock(BYE_LIMIT.toMillis(), TimeUnit.MILLISECONDS)) {
+      return false;
+    }
+    try {
+      // set before the bye goes: the other side may close as soon as it has it, and the listener, told of that close
+      // on another thread, must already know
+      saidUnpaired = bye.unpaired();
+      long until = System.nanoTime() + BYE_LIMIT.toNanos();
+      for (byte[] part : FrameCodec.encode(bye).parts()) {
+        if (state == State.CLOSED) {
+          throw new SessionClosed(closeReason);
+        }
+        link.send(ByteBuffer.wrap(transport.encrypt(part))).get(until - System.nanoTime(), TimeUnit.NANOSECONDS);
+      }
+      return true;
+    } catch (ExecutionException e) {
+      finish("the connection failed: " + e.getCause().getMessage());
+      throw new SessionClosed(closeReason);
+    } catch (TimeoutException e) {
+      return false;
+    } finally {
+      sendLock.unlock();
+    }
   }
 
   /**
@@ -502,8 +538,15 @@ public final class Session {
       finish("the handshake did not finish within " + seconds(timing.goneAfter()));
     } else if (now - lastReceivedNanos > gone) {
       finish("the other side is gone: nothing heard for " + seconds(timing.goneAfter()));
-    } else if (state == State.OPEN && now - lastSentNanos > timing.pingAfter().toNanos()
-        && sendLock.tryLock()) {
+    } else if (state == State.OPEN && now - lastSentNanos > timing.pingAfter().toNanos() && !sendLock.isLocked()) {
+      // never written on this thread: on a link that takes nothing the ping waits, and this check must go on meanwhile
+      // to notice the silence
+      Thread.ofVirtual().name("modcron-bridge-ping").start(this::ping);
+    }
+  }
+
+  private void ping() {
+    if (sendLock.tryLock()) {
       try {
         send(new Ping(Instant.now()));
       } catch (SessionClosed e) {

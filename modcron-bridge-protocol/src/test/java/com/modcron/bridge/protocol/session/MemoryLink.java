@@ -19,6 +19,10 @@ final class MemoryLink implements Link {
   volatile boolean muted;
   /** When set, sends never complete: a peer that has stopped reading, with every buffer full. */
   volatile boolean stuck;
+  /** Told when a send gets stuck. */
+  volatile Runnable onStuckSend = () -> {};
+  /** When set, the far end hears nothing more from this end, its close neither: a machine that is gone. */
+  volatile boolean gone;
 
   static MemoryLink[] pair() {
     MemoryLink a = new MemoryLink();
@@ -56,13 +60,14 @@ final class MemoryLink implements Link {
       return CompletableFuture.failedFuture(new IllegalStateException("closed"));
     }
     if (stuck) {
+      onStuckSend.run();
       return new CompletableFuture<>();
     }
     ByteBuffer copy = ByteBuffer.allocate(message.remaining()).put(message).flip();
     tap.accept(copy.duplicate());
     delivery.execute(() -> {
       Session target = far;
-      if (target != null && !other.closed && !muted) {
+      if (target != null && !other.closed && !muted && !gone) {
         target.received(copy);
       }
     });
@@ -77,7 +82,7 @@ final class MemoryLink implements Link {
     closed = true;
     delivery.execute(() -> {
       Session target = far;
-      if (target != null) {
+      if (target != null && !gone) {
         target.linkClosed(reason);
       }
     });
