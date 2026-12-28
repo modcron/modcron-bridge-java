@@ -586,8 +586,12 @@ class ProofTest {
     Files.write(file, new byte[300_000]);
     UUID refused = app.send(new Document("counted"), new Attachment("counted.bin", "application/octet-stream", file));
     app.send(new Document("fine"), new Attachment("fine.bin", "application/octet-stream", file));
-    awaitTrue(() -> flows.documents.stream().anyMatch(d -> d.startsWith("fine.bin")));
-    awaitTrue(() -> givenUp.size() == 1);
+    java.util.function.Supplier<String> seen = () -> "arrived " + flows.documents + "; given up " + givenUp
+        + "; app waiting " + app.status().counts().waiting() + ", failed " + app.status().counts().failed()
+        + "; link " + (app.status().isUp() ? "up" : "down: " + app.status().reason())
+        + "; closed because " + modcron.closeReasons();
+    awaitTrue(() -> flows.documents.stream().anyMatch(d -> d.startsWith("fine.bin")), seen, Duration.ofSeconds(10));
+    awaitTrue(() -> givenUp.size() == 1, seen, Duration.ofSeconds(10));
     assertThat(givenUp).containsExactly(refused + " document: " + never);
     assertThat(flows.documents).noneMatch(d -> d.startsWith("counted.bin"));
     awaitTrue(() -> app.status().counts().waiting() == 0);
