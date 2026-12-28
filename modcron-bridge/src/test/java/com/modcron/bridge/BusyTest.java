@@ -8,6 +8,7 @@ import com.modcron.bridge.standin.StandInModcron;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -21,6 +22,10 @@ class BusyTest {
 
   /** The stand-in's flows. */
   public static final class Flows {
+    /** {@code slow-check} has a call in hand, and keeps it until {@link #finish} is counted down. */
+    final CountDownLatch inHand = new CountDownLatch(1);
+    final CountDownLatch finish = new CountDownLatch(1);
+
     @BridgeHandler(name = "credit-check", description = "Checks a company")
     public CreditCheck creditCheck(CreditRequest request) {
       return new CreditCheck(request.company(), 42);
@@ -28,18 +33,22 @@ class BusyTest {
 
     @BridgeHandler(name = "slow-check", description = "Checks a company, slowly")
     public CreditCheck slowCheck(CreditRequest request) throws InterruptedException {
-      Thread.sleep(3_000);
+      inHand.countDown();
+      finish.await(30, TimeUnit.SECONDS);
       return new CreditCheck(request.company(), 7);
     }
   }
 
   @TempDir Path dir;
+  private final Flows flows = new Flows();
   private Bridge app;
   private StandInModcron modcron;
   private MemoryWire wire;
 
   @AfterEach
   void stop() {
+    // first: closing the stand-in waits for the handlers that are running
+    flows.finish.countDown();
     if (modcron != null) {
       modcron.close();
     }
@@ -55,7 +64,7 @@ class BusyTest {
   private void connect(Duration firstBusyWait, boolean named) throws Exception {
     app = Bridge.builder().name("investor-site").dataDir(dir.resolve("app")).firstBusyWait(firstBusyWait).build();
     wire = new MemoryWire(() -> app, 50);
-    modcron = new StandInModcron(StandInModcron.Settings.of("modcron-1", dir.resolve("modcron")), wire, new Flows());
+    modcron = new StandInModcron(StandInModcron.Settings.of("modcron-1", dir.resolve("modcron")), wire, flows);
     if (!named) {
       modcron.sayNoName();
     }
@@ -107,9 +116,32 @@ class BusyTest {
         CreditCheck.class))
         .isInstanceOf(BridgeTimedOut.class)
         .hasMessageMatching("no answer within 2 seconds: the other side answered busy (once|\\d+ times), withdrawn");
+    // the stand-in says it took a call only when the handler returns, and this one does not return before the call has
+    // ended: no word can cross the withdrawal
     assertThatThrownBy(() -> app.call("slow-check", new CreditRequest("Acme"), Duration.ofSeconds(1),
         CreditCheck.class))
         .isInstanceOf(BridgeTimedOut.class)
         .hasMessage("no answer within 1 second: withdrawn; no word yet from the other side");
+    assertThat(flows.inHand.getCount()).isZero();
+  }
+
+  @Test
+  void aCallTakenButNotAnsweredInTimeSaysSo() throws Exception {
+    connect(Duration.ofMillis(200), false);
+    String words = "taken by the other side, but no answer within 1 second";
+
+    // the word comes while the caller still waits
+    modcron.sayTakenAndNeverAnswer("credit-check");
+    assertThatThrownBy(() -> app.call("credit-check", new CreditRequest("Acme"), Duration.ofSeconds(1),
+        CreditCheck.class))
+        .isInstanceOf(BridgeTimedOut.class)
+        .hasMessage(words);
+
+    // the word comes only after the caller has withdrawn the call
+    modcron.sayTakenWhenWithdrawn("slow-check");
+    assertThatThrownBy(() -> app.call("slow-check", new CreditRequest("Acme"), Duration.ofSeconds(1),
+        CreditCheck.class))
+        .isInstanceOf(BridgeTimedOut.class)
+        .hasMessage(words);
   }
 }

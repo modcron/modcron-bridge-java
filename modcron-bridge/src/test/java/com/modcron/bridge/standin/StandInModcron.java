@@ -22,8 +22,10 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -59,6 +61,9 @@ public final class StandInModcron implements AutoCloseable {
   private volatile java.util.function.Function<byte[], SessionListener.Refusal> beforeRead = json -> null;
   private final AtomicLong busyAnswered = new AtomicLong();
   private final java.util.Map<UUID, Integer> chunks = new java.util.concurrent.ConcurrentHashMap<>();
+  private volatile String takenAtOnce;
+  private volatile String takenWhenWithdrawn;
+  private final Set<UUID> toTakeWhenWithdrawn = ConcurrentHashMap.newKeySet();
   private volatile Session current;
   private final List<Frame.Ack> acksSeen = new java.util.concurrent.CopyOnWriteArrayList<>();
   private volatile CompletableFuture<Hello> up = new CompletableFuture<>();
@@ -355,6 +360,26 @@ public final class StandInModcron implements AutoCloseable {
     return busyAnswered.get();
   }
 
+  /**
+   * For a test: says {@code taken} at once to every message from the app to this name, without attachments, and never
+   * hands it on, so a call to it is never answered.
+   *
+   * @param to the name
+   */
+  public void sayTakenAndNeverAnswer(String to) {
+    takenAtOnce = to;
+  }
+
+  /**
+   * For a test: says nothing to a message from the app to this name, without attachments, until the app withdraws it,
+   * then says {@code taken}, as a Modcron that took it just before the withdrawal reached it. It is never handed on.
+   *
+   * @param to the name
+   */
+  public void sayTakenWhenWithdrawn(String to) {
+    takenWhenWithdrawn = to;
+  }
+
   /** {@return every acknowledgement the app has sent, in order} */
   public List<Frame.Ack> acksSeen() {
     return acksSeen;
@@ -428,7 +453,21 @@ public final class StandInModcron implements AutoCloseable {
             // the app sends it again on the next connection
           }
         }
+        case Frame.Msg msg when msg.to().equals(takenAtOnce) && msg.attachments().isEmpty() ->
+            sayTaken(session, msg.id());
+        case Frame.Msg msg when msg.to().equals(takenWhenWithdrawn) && msg.attachments().isEmpty() ->
+            toTakeWhenWithdrawn.add(msg.id());
+        case Frame.Withdraw withdraw when toTakeWhenWithdrawn.remove(withdraw.id()) ->
+            sayTaken(session, withdraw.id());
         default -> intake.frame(session, frame);
+      }
+    }
+
+    private void sayTaken(Session session, UUID id) {
+      try {
+        session.send(new Frame.Ack(id, Frame.Result.TAKEN, null));
+      } catch (SessionClosed e) {
+        // the app sends it again on the next connection
       }
     }
 
