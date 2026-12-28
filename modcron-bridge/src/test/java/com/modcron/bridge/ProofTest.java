@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.modcron.bridge.protocol.Frame;
+import com.modcron.bridge.protocol.FrameCodec;
 import com.modcron.bridge.protocol.pairing.PairingWords;
 import com.modcron.bridge.protocol.session.SessionListener;
 import com.modcron.bridge.protocol.session.Timing;
@@ -714,6 +715,37 @@ class ProofTest {
     awaitTrue(() -> flows.documents.stream().anyMatch(d -> d.startsWith("fine.bin")));
     assertThat(modcron.chunksOf(refused)).isEqualTo(2);
     assertThat(givenUp).containsExactly(refused + " document: never: no room");
+    assertThat(modcron.closeReasons()).isEmpty();
+  }
+
+  /**
+   * A call answered {@code expired} while its attachment is still to be sent: every chunk goes all the same. A withdraw
+   * can overtake its call, and the other side then waits for all of them.
+   */
+  @Test
+  void aCallAnsweredExpiredBeforeItsAttachmentIsSentStillSendsAllOfIt() throws Exception {
+    pairAndStart(settings());
+    List<UUID> expired = new CopyOnWriteArrayList<>();
+    modcron.refuseBeforeReading(json -> {
+      if (!new String(json, java.nio.charset.StandardCharsets.UTF_8).contains("call.bin")) {
+        return null;
+      }
+      expired.add(FrameCodec.peek(json).id());
+      return new SessionListener.Refusal(Frame.Result.EXPIRED, "its time ran out");
+    });
+    // the frame's send completes only once the caller has its answer
+    CountDownLatch answered = new CountDownLatch(1);
+    wire.holdAppMessagesUntil(() -> answered.getCount() == 0);
+    Path file = dir.resolve("call.bin");
+    Files.write(file, new byte[300_000]);
+    assertThatThrownBy(() -> app.call("echo-file", new Check(1), Duration.ofSeconds(5), Check.class,
+        new Attachment("call.bin", "application/octet-stream", file))).isInstanceOf(BridgeTimedOut.class);
+    answered.countDown();
+    // sent after it and read in turn: once this one is answered, the chunks have come
+    assertThat(app.call("slow-check", new Check(2), Duration.ofSeconds(5), Check.class)).isEqualTo(new Check(2));
+    int chunks = Math.ceilDiv(300_000, FrameCodec.MAX_CHUNK_DATA_BYTES);
+    assertThat(expired).hasSize(1);
+    assertThat(modcron.chunksOf(expired.getFirst())).isEqualTo(chunks);
     assertThat(modcron.closeReasons()).isEmpty();
   }
 
