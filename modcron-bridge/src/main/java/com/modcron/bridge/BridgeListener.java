@@ -9,6 +9,10 @@ import java.util.UUID;
  * a listener told down was told up before. So a slow listener holds up the others: hand long work to a thread of your
  * own. A listener that closes the bridge in its {@code up} is told down at once, and the listeners after it hear
  * neither.
+ *
+ * <p>{@link Bridge#status()} says {@code UP} from the moment the bridge starts to tell its listeners that it is up, and
+ * not before. So code that has seen {@code UP} there can rely on a later {@code down} call: it comes however the
+ * connection ends, except to the listeners after one that closed the bridge in its {@code up} (see above).
  */
 public interface BridgeListener {
   /**

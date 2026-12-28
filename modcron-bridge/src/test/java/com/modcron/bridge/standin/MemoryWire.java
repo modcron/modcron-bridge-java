@@ -28,6 +28,12 @@ public final class MemoryWire implements Wire {
   /** For a test: while set, a send of the app's on a {@link #holdOn} thread completes once this holds (at most 10 s). */
   private volatile java.util.function.BooleanSupplier appSendsDoneWhen;
   private volatile java.util.function.Predicate<Thread> holdOn = thread -> false;
+  /** For a test: while set, what the app sends as a connection opens completes once this holds (at most 10 s). */
+  private volatile java.util.function.BooleanSupplier appOpeningDoneWhen;
+  private volatile boolean appOpeningHeld;
+  /** For a test: while set, what the app sends on a half-open connection completes once this holds (at most 10 s). */
+  private volatile java.util.function.BooleanSupplier appDeadSendsDoneWhen;
+  private volatile boolean appDeadSendHeld;
   /** For a test: while set, the app closing its link waits until this holds (at most 10 s). */
   private volatile java.util.function.BooleanSupplier appCloseWhen;
   /** For a test: the next connection delivers nothing towards the app until this holds (at most 10 s). */
@@ -158,6 +164,39 @@ public final class MemoryWire implements Wire {
   public void holdAppMessagesUntil(java.util.function.BooleanSupplier when) {
     holdOn = thread -> thread.getName().equals("modcron-bridge-sender");
     appSendsDoneWhen = when;
+  }
+
+  /**
+   * For a test: from now on, on a connection that has just opened, what the app sends on the thread that reads (first
+   * of all the names it takes and sends) completes only once {@code when} holds (at most 10 s). The app has the
+   * connection by then, and has not told its listeners.
+   *
+   * @param when what must hold before those sends complete
+   */
+  public void holdAppOpeningUntil(java.util.function.BooleanSupplier when) {
+    appOpeningHeld = false;
+    appOpeningDoneWhen = when;
+  }
+
+  /**
+   * For a test: from now on what the app sends on a connection that {@link #halfCut} killed (such as its bye when a
+   * newer connection replaces it) completes only once {@code when} holds (at most 10 s).
+   *
+   * @param when what must hold before those sends complete
+   */
+  public void holdAppDeadSendsUntil(java.util.function.BooleanSupplier when) {
+    appDeadSendHeld = false;
+    appDeadSendsDoneWhen = when;
+  }
+
+  /** {@return whether a send has been held by {@link #holdAppDeadSendsUntil}} */
+  public boolean appDeadSendHeld() {
+    return appDeadSendHeld;
+  }
+
+  /** {@return whether a send has been held by {@link #holdAppOpeningUntil}} */
+  public boolean appOpeningHeld() {
+    return appOpeningHeld;
   }
 
   /**
@@ -315,7 +354,13 @@ public final class MemoryWire implements Wire {
 
     /** One direction: what this end's owner sends goes to the far session. */
     final class End implements Link {
-      final ExecutorService delivery = Executors.newSingleThreadExecutor();
+      /** The thread that hands what this end sends to the far session. */
+      volatile Thread reader;
+      final ExecutorService delivery = Executors.newSingleThreadExecutor(work -> {
+        Thread thread = new Thread(work);
+        reader = thread;
+        return thread;
+      });
       final java.util.concurrent.Semaphore inTransit = new java.util.concurrent.Semaphore(MemoryWire.this.inTransit);
       final boolean towardsApp;
       volatile boolean shut;
@@ -334,9 +379,20 @@ public final class MemoryWire implements Wire {
       public CompletableFuture<Void> send(ByteBuffer message) {
         java.util.function.BooleanSupplier when =
             towardsApp || !holdOn.test(Thread.currentThread()) ? null : appSendsDoneWhen;
+        Session app = appSession;
+        if (!towardsApp && appOpeningDoneWhen != null && Thread.currentThread() == toApp.reader && app != null
+            && app.isOpen()) {
+          when = appOpeningDoneWhen;
+          appOpeningHeld = true;
+        }
+        if (!towardsApp && dead && appDeadSendsDoneWhen != null) {
+          when = appDeadSendsDoneWhen;
+          appDeadSendHeld = true;
+        }
+        java.util.function.BooleanSupplier doneWhen = when;
         CompletableFuture<Void> sent = sendNow(message);
         return when == null ? sent
-            : sent.thenCompose(v -> CompletableFuture.runAsync(() -> await(when), Thread::startVirtualThread));
+            : sent.thenCompose(v -> CompletableFuture.runAsync(() -> await(doneWhen), Thread::startVirtualThread));
       }
 
       private CompletableFuture<Void> sendNow(ByteBuffer message) {

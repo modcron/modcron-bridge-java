@@ -99,6 +99,7 @@ public final class Bridge implements AutoCloseable {
   private final AtomicLong received = new AtomicLong();
   private final AtomicLong repeats = new AtomicLong();
   private static final String STOPPING = "the app is stopping";
+  private static final String NOT_CONNECTED_YET = "not connected yet";
   /** For a connection closed at once: nobody is told of it. */
   private static final SessionListener NOBODY = new SessionListener() {
     @Override
@@ -115,6 +116,8 @@ public final class Bridge implements AutoCloseable {
   };
   private final Object stateLock = new Object();
   private Session current;
+  /** The connection {@link #unpair} is closing: its keys go as it closes, also when its bye could not be said. */
+  private volatile Session unpairing;
   /** Set by {@link #close}: a connection that opens after it is closed at once (under {@code stateLock}). */
   private boolean closed;
   /**
@@ -122,7 +125,10 @@ public final class Bridge implements AutoCloseable {
    * {@code stateLock}, never inside it).
    */
   private final Object tellLock = new Object();
-  /** The connection listeners were last told is up, or null (under {@code tellLock}). */
+  /**
+   * The connection listeners were last told is up, or null once they were told down (written under {@code tellLock} and
+   * {@code stateLock}, read under either).
+   */
   private Session toldUp;
   /** How many listeners, from the first, have been told {@code toldUp} is up (under {@code tellLock}). */
   private int toldUpTo;
@@ -192,7 +198,7 @@ public final class Bridge implements AutoCloseable {
           }
         });
     this.since = clock.instant();
-    this.reason = pairing.isPaired() ? "not connected yet" : "not paired";
+    this.reason = pairing.isPaired() ? NOT_CONNECTED_YET : "not paired";
     var unused = scheduler.scheduleWithFixedDelay(() -> seen.expire(clock.instant()), 10, 10, TimeUnit.MINUTES);
   }
 
@@ -394,7 +400,10 @@ public final class Bridge implements AutoCloseable {
     synchronized (stateLock) {
       BridgeStatus.State state;
       if (pairing.isPaired()) {
-        state = current != null && current.isOpen() ? BridgeStatus.State.UP : BridgeStatus.State.DOWN;
+        // not before the listeners are told: whoever reads UP here may count on a down to come. While a newer
+        // connection replaces the one they were told of, it stays UP
+        state = current != null && current.isOpen() && toldUp != null ? BridgeStatus.State.UP
+            : BridgeStatus.State.DOWN;
       } else {
         state = pairing.isPairing() ? BridgeStatus.State.PAIRING : BridgeStatus.State.UNPAIRED;
       }
@@ -476,7 +485,8 @@ public final class Bridge implements AutoCloseable {
       session = current;
     }
     if (session != null) {
-      // when the bye goes out, the keys go as the session closes (see closed), before anyone hears it is down
+      // the keys go as the session closes (see closed), before anyone hears it is down
+      unpairing = session;
       session.closeUnpaired("unpaired by " + name + ": make a new pairing code to pair again");
     }
     if (session == null || !session.saidUnpaired()) {
@@ -639,8 +649,11 @@ public final class Bridge implements AutoCloseable {
         previous = current;
         if (!afterClose) {
           current = session;
-          since = clock.instant();
-          reason = null;
+          if (toldUp == null) {
+            // still down as the status says it, until the listeners are told
+            since = clock.instant();
+            reason = NOT_CONNECTED_YET;
+          }
         }
       }
       if (afterClose) {
@@ -663,8 +676,10 @@ public final class Bridge implements AutoCloseable {
           if (closed || current != session) {
             return;
           }
+          toldUp = session;
+          since = clock.instant();
+          reason = null;
         }
-        toldUp = session;
         toldUpTo = 0;
         BridgeStatus status = status();
         for (BridgeListener listener : listeners) {
@@ -707,7 +722,7 @@ public final class Bridge implements AutoCloseable {
       if (session.otherSideUnpaired()) {
         pairing.unpairIfPinned(session.otherStaticKey());
       }
-      if (session.saidUnpaired()) {
+      if (session.saidUnpaired() || session == unpairing) {
         // only while they are still this session's: unpair() may have dropped them already, and a new pairing been made
         pairing.unpairIfStillPinned(session.otherStaticKey());
       }
@@ -724,14 +739,21 @@ public final class Bridge implements AutoCloseable {
           reason = why;
         }
       }
-      if (!wasCurrent) {
-        return;
+      if (wasCurrent) {
+        delivery.detach(session);
       }
-      delivery.detach(session);
       synchronized (tellLock) {
-        // down only for the connection listeners heard was up, and only after they heard it
-        if (toldUp == session) {
-          toldUp = null;
+        boolean down;
+        synchronized (stateLock) {
+          // only when listeners heard up, and only after they heard it: when what they heard of ended, also if the next
+          // connection is here already; or when no connection is left, as the last one may have replaced what they
+          // heard of and ended before they were told of it
+          down = toldUp != null && (current == null || (wasCurrent && toldUp == session));
+          if (down) {
+            toldUp = null;
+          }
+        }
+        if (down) {
           BridgeStatus status = status();
           int left = toldUpTo;
           for (BridgeListener listener : listeners) {

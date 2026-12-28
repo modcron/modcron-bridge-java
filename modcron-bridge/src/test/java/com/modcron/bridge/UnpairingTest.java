@@ -4,6 +4,7 @@ import static com.modcron.bridge.BridgeTest.awaitTrue;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.modcron.bridge.protocol.session.Timing;
 import com.modcron.bridge.standin.MemoryWire;
 import com.modcron.bridge.standin.StandInModcron;
 import java.net.URI;
@@ -38,6 +39,8 @@ class UnpairingTest {
   private StandInModcron modcron;
   private MemoryWire wire;
   private final List<BridgeStatus> downs = new CopyOnWriteArrayList<>();
+  /** What the listener was told, in order: "up" and "down". */
+  private final List<String> told = new CopyOnWriteArrayList<>();
 
   @AfterEach
   void stop() {
@@ -56,10 +59,117 @@ class UnpairingTest {
   }
 
   private void pairWithAStandInThatTakesNothing() throws Exception {
+    startPairing(() -> {});
+    modcron.awaitUp(Duration.ofSeconds(5));
+    awaitTrue(() -> told.contains("up"));
+    assertThat(app.status().isUp()).isTrue();
+  }
+
+  private void startPairing(Runnable beforeTheStart) {
     app = Bridge.builder().name("test-app").dataDir(dir.resolve("app")).events(Signup.class).build();
     app.addListener(new BridgeListener() {
       @Override
+      public void up(BridgeStatus status) {
+        told.add("up");
+      }
+
+      @Override
       public void down(BridgeStatus status) {
+        told.add("down");
+        downs.add(status);
+      }
+    });
+    String code = app.newPairingCode(URI.create("ws://localhost/modcron-bridge")).text();
+    modcron = standIn("modcron");
+    modcron.paste(code);
+    beforeTheStart.run();
+    modcron.start();
+  }
+
+  /** Waits for a down (at most 5 s), and leaves it to the test to say what was told instead. */
+  private void awaitADown() throws InterruptedException {
+    long end = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+    while (downs.isEmpty() && System.nanoTime() - end < 0) {
+      Thread.sleep(10);
+    }
+  }
+
+  @Test
+  void anAppThatUnpairsAsSoonAsItsStatusSaysUpHearsUpAndThenDown() throws Exception {
+    // the app has the connection but has not told its listeners yet, for half a second: a status that said up now
+    // would let the app unpair before its listeners hear anything
+    long until = System.nanoTime() + Duration.ofMillis(500).toNanos();
+    startPairing(() -> wire.holdAppOpeningUntil(() -> !app.status().isUp() && System.nanoTime() - until > 0));
+    awaitTrue(() -> app.status().isUp());
+    app.unpair();
+    assertThat(wire.appOpeningHeld()).as("the app was held before it told its listeners").isTrue();
+    awaitADown();
+    // the stand-in notes the reason once it has saved what the close changed: nothing is written after the test
+    awaitTrue(() -> !modcron.closeReasons().isEmpty());
+    assertThat(told).as("what the listener was told").containsExactly("up", "down");
+    assertThat(downs.getFirst().state()).isEqualTo(BridgeStatus.State.UNPAIRED);
+  }
+
+  @Test
+  void aConnectionThatEndsBeforeListenersHearOfItStillEndsTheOneItReplaced() throws Exception {
+    pairWithAStandInThatTakesNothing();
+    // only the stand-in notices that the connection is dead, so its next one replaces it while the app is still up;
+    // that one ends before the app has told its listeners of it
+    java.time.Instant since = app.status().since();
+    java.util.concurrent.atomic.AtomicBoolean ended = new java.util.concurrent.atomic.AtomicBoolean();
+    wire.holdAppOpeningUntil(ended::get);
+    wire.halfCut(false, 20);
+    awaitTrue(() -> wire.appOpeningHeld());
+    assertThat(app.status().isUp()).isTrue();
+    assertThat(app.status().since()).as("up since").isEqualTo(since);
+    app.unpair();
+    ended.set(true);
+    awaitADown();
+    assertThat(told).as("what the listener was told").containsExactly("up", "down");
+    assertThat(downs.getFirst().state()).isEqualTo(BridgeStatus.State.UNPAIRED);
+  }
+
+  @Test
+  void aConnectionThatEndsWhileTheOneItReplacesIsStillClosingLosesNoDown() throws Exception {
+    pairWithAStandInThatTakesNothing();
+    // as above, but the new one ends while the old one still says its bye, so the old one closes last
+    java.util.concurrent.atomic.AtomicBoolean ended = new java.util.concurrent.atomic.AtomicBoolean();
+    wire.holdAppDeadSendsUntil(ended::get);
+    wire.halfCut(false, 20);
+    awaitTrue(() -> wire.appDeadSendHeld());
+    app.unpair();
+    ended.set(true);
+    awaitADown();
+    // the new connection is over for the stand-in too, and what that changed is saved. It need not have unpaired: when
+    // its first send on that connection fails because the app has closed it, it never reads the bye, and learns that it
+    // was unpaired when its next connection is refused
+    awaitTrue(() -> modcron.closeReasons().stream()
+        .anyMatch(reason -> reason.startsWith("unpaired by test-app") || reason.startsWith("the connection failed")));
+    assertThat(told).as("what the listener was told").containsExactly("up", "down");
+    assertThat(downs.getFirst().state()).isEqualTo(BridgeStatus.State.UNPAIRED);
+  }
+
+  @Test
+  void aDownThatWaitsForASlowListenerIsToldAlsoWhenTheNextConnectionIsHere() throws Exception {
+    // the listener is still in its up when the app notices that the connection is silent; the next connection comes
+    // before the down can be told, and is held before its own up
+    java.util.concurrent.CountDownLatch goOn = new java.util.concurrent.CountDownLatch(1);
+    app = Bridge.builder().name("test-app").dataDir(dir.resolve("app"))
+        .timing(new Timing(Duration.ofMillis(500), Duration.ofSeconds(2))).build();
+    app.addListener(new BridgeListener() {
+      @Override
+      public void up(BridgeStatus status) {
+        told.add("up");
+        try {
+          goOn.await();
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+      }
+
+      @Override
+      public void down(BridgeStatus status) {
+        told.add("down");
         downs.add(status);
       }
     });
@@ -67,8 +177,18 @@ class UnpairingTest {
     modcron = standIn("modcron");
     modcron.paste(code);
     modcron.start();
-    modcron.awaitUp(Duration.ofSeconds(5));
-    awaitTrue(() -> app.status().isUp());
+    awaitTrue(() -> told.contains("up"));
+    wire.holdAppOpeningUntil(() -> !downs.isEmpty());
+    wire.halfCut(false, 4_000);
+    awaitTrue(() -> wire.appOpeningHeld());
+    goOn.countDown();
+    awaitTrue(() -> told.size() >= 2);
+    // a copy: the next up may come while the first two are looked at
+    assertThat(List.copyOf(told).subList(0, 2)).as("what the listener was told first").containsExactly("up", "down");
+    awaitTrue(() -> told.size() >= 3);
+    assertThat(told).as("what the listener was told").containsExactly("up", "down", "up");
+    // the next connection is still the one that was held: the down did not wait for that one to end too
+    assertThat(modcron.closeReasons()).as("connections that ended").hasSize(1);
   }
 
   @Test
