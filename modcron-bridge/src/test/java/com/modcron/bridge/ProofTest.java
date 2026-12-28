@@ -434,6 +434,49 @@ class ProofTest {
     assertThat(app.status().isUp()).isTrue();
   }
 
+  /**
+   * An attachment that goes missing after its message's frame was sent, with no refusal to explain it: the message is
+   * given up in words and the connection ends in words, as the other side waits for the chunks; the next one arrives.
+   */
+  @Test
+  void anAttachmentGoneAfterItsMessageWasSentEndsTheConnectionInWords() throws Exception {
+    pairAndStart(settings());
+    List<String> givenUp = new CopyOnWriteArrayList<>();
+    app.addListener(new BridgeListener() {
+      @Override
+      public void givenUp(UUID messageId, String name, String words) {
+        givenUp.add(messageId + " " + name + ": " + words);
+      }
+    });
+    Path kept = dir.resolve("app").resolve("outbox").resolve("att");
+    java.util.concurrent.atomic.AtomicBoolean deleted = new java.util.concurrent.atomic.AtomicBoolean();
+    // the frame's send completes only once the outbox's copy is gone
+    wire.holdAppMessagesUntil(() -> {
+      if (!deleted.get()) {
+        try (java.util.stream.Stream<Path> files = Files.list(kept)) {
+          for (Path copy : files.toList()) {
+            Files.delete(copy);
+          }
+        } catch (java.io.IOException e) {
+          throw new java.io.UncheckedIOException(e);
+        }
+        deleted.set(true);
+      }
+      return true;
+    });
+    Path file = dir.resolve("doc.bin");
+    Files.write(file, new byte[50_000]);
+    UUID gone = app.send(new Document("gone"), new Attachment("gone.bin", "application/octet-stream", file));
+    awaitTrue(() -> !givenUp.isEmpty());
+    assertThat(givenUp).singleElement().asString()
+        .startsWith(gone + " document: this side failed while sending it: cannot read an attachment of " + gone);
+    awaitTrue(() -> modcron.closeReasons().size() == 1);
+    app.send(new Document("fine"), new Attachment("fine.bin", "application/octet-stream", file));
+    awaitTrue(() -> flows.documents.stream().anyMatch(d -> d.startsWith("fine.bin")));
+    assertThat(flows.documents).noneMatch(d -> d.startsWith("gone.bin"));
+    assertThat(app.status().counts().failed()).isEqualTo(1);
+  }
+
   @Test
   void anAttachmentOf4GibOrMoreIsRefusedInWordsBeforeItIsSent() throws Exception {
     app = appBuilder().build();
