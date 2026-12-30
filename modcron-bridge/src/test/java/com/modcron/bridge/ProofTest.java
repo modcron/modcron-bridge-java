@@ -508,7 +508,38 @@ class ProofTest {
     assertThat(app.status().counts().failed()).isEqualTo(messages);
     assertThat(flows.documents).containsExactly("fine.bin 1000 " + sha256(file));
     assertThat(mostOpen.get()).as("files of the outbox open at once").isEqualTo(1);
-    awaitTrue(() -> openFilesIn(kept) == 0);
+  }
+
+  /**
+   * The files of a message are closed once it is sent: with many messages going out one after the other, only those of
+   * the one being sent are open. Waiting for none to be open afterwards would not show it, as the garbage collector
+   * closes forgotten files in the end.
+   */
+  @Test
+  void filesOpenedForMessagesThatAreSentAreClosedAgain() throws Exception {
+    org.assertj.core.api.Assumptions.assumeThat(Path.of("/proc/self/fd")).isDirectory();
+    pairAndStart(settings());
+    modcron.close();
+    awaitTrue(() -> !app.status().isUp());
+    Path kept = dir.resolve("app").resolve("outbox").resolve("att").toRealPath();
+    Path file = dir.resolve("doc.bin");
+    Files.write(file, new byte[1_000]);
+    int messages = 50;
+    for (int i = 0; i < messages; i++) {
+      app.send(new Document("sent"), new Attachment("one.bin", "application/octet-stream", file),
+          new Attachment("two.bin", "application/octet-stream", file));
+    }
+    modcron = standIn(settings());
+    java.util.concurrent.atomic.AtomicInteger mostOpen = new java.util.concurrent.atomic.AtomicInteger();
+    wire.holdAppMessagesUntil(() -> {
+      mostOpen.accumulateAndGet(openFilesIn(kept), Math::max);
+      return true;
+    });
+    modcron.start();
+    awaitTrue(() -> app.status().counts().waiting() == 0);
+    assertThat(app.status().counts().failed()).isZero();
+    assertThat(flows.documents).hasSize(messages);
+    assertThat(mostOpen.get()).as("files of the outbox open at once").isEqualTo(2);
   }
 
   /** {@return how many files of a folder this process has open, deleted ones included} */
