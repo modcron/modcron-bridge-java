@@ -14,6 +14,7 @@ import com.modcron.bridge.protocol.Frame.Kind;
 import com.modcron.bridge.protocol.FrameCodec;
 import com.modcron.bridge.protocol.Sizes;
 import com.modcron.bridge.protocol.pairing.PairingCode;
+import com.modcron.bridge.protocol.session.Acceptor;
 import com.modcron.bridge.protocol.session.Link;
 import com.modcron.bridge.protocol.session.Session;
 import com.modcron.bridge.protocol.session.SessionClosed;
@@ -118,6 +119,7 @@ public final class Bridge implements AutoCloseable {
   };
   private final Object stateLock = new Object();
   private Session current;
+  private final Acceptor acceptor;
   /** The connection {@link #unpair} is closing: its keys go as it closes, also when its bye could not be said. */
   private volatile Session unpairing;
   /** Set by {@link #close}: a connection that opens after it is closed at once (under {@code stateLock}). */
@@ -199,6 +201,8 @@ public final class Bridge implements AutoCloseable {
             delivery.add(entry);
           }
         });
+    this.acceptor = new Acceptor(link -> Session.listening(link, pairing, sessionListener, hello, timing, scheduler,
+        random));
     this.since = clock.instant();
     this.reason = pairing.isPaired() ? NOT_CONNECTED_YET : "not paired";
     var unused = scheduler.scheduleWithFixedDelay(() -> seen.expire(clock.instant()), 10, 10, TimeUnit.MINUTES);
@@ -530,7 +534,7 @@ public final class Bridge implements AutoCloseable {
     synchronized (stateLock) {
       // under the lock, close() cannot stop the scheduler that the session's liveness checks need meanwhile
       if (!closed) {
-        return Session.listening(link, pairing, sessionListener, hello, timing, scheduler, random);
+        return acceptor.accept(link);
       }
     }
     // the web server still takes connections while the app stops: close each at once, as a stopping app would, on a
@@ -597,6 +601,8 @@ public final class Bridge implements AutoCloseable {
       closed = true;
     }
     dropSession(STOPPING);
+    // those whose handshake is still under way too
+    acceptor.close(STOPPING);
     delivery.close();
     intake.close();
     handlerThreads.shutdown();

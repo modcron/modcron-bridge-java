@@ -1,0 +1,283 @@
+package com.modcron.bridge.protocol.session;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.modcron.bridge.protocol.Chunk;
+import com.modcron.bridge.protocol.Frame;
+import com.modcron.bridge.protocol.Frame.Hello;
+import com.modcron.bridge.protocol.Frame.Kind;
+import com.modcron.bridge.protocol.pairing.PairingCode;
+import com.modcron.bridge.protocol.pairing.PairingWords;
+import java.nio.ByteBuffer;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+/** How a session ends: the goodbye goes out also while this side is sending, and its listener hears things in order. */
+class ClosingTest {
+  private static final SecureRandom RANDOM = new SecureRandom();
+  private static final Timing PATIENT = new Timing(Duration.ofSeconds(10), Duration.ofSeconds(30));
+  private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2);
+
+  @AfterEach
+  void stop() {
+    scheduler.shutdownNow();
+  }
+
+  /** Records what a session tells its side, and lets a test act while it is told that the session opened. */
+  private static class Told implements SessionListener {
+    final List<String> heard = new CopyOnWriteArrayList<>();
+    final CompletableFuture<String> closed = new CompletableFuture<>();
+    final CompletableFuture<Void> opened = new CompletableFuture<>();
+
+    @Override
+    public void opened(Session session, Hello other) {
+      heard.add("opened");
+      opened.complete(null);
+    }
+
+    @Override
+    public void frame(Session session, Frame frame) {}
+
+    @Override
+    public void chunk(Session session, Chunk chunk) {}
+
+    @Override
+    public void closed(Session session, String reason) {
+      heard.add("closed");
+      closed.complete(reason);
+    }
+  }
+
+  /** A connection that takes a while for each message, as a slow line does. */
+  private record SlowLink(Link to, ScheduledExecutorService scheduler, Duration each) implements Link {
+    @Override
+    public CompletableFuture<Void> send(ByteBuffer message) {
+      return to.send(message).thenCompose(sent -> {
+        CompletableFuture<Void> later = new CompletableFuture<>();
+        var unused = scheduler.schedule(() -> later.complete(null), each.toMillis(), TimeUnit.MILLISECONDS);
+        return later;
+      });
+    }
+
+    @Override
+    public void close(String reason) {
+      to.close(reason);
+    }
+  }
+
+  private record Sides(Session app, Session server, List<MemoryLink> links) {}
+
+  private Sides open(MemoryPairing app, Told appTold, Duration eachSendOfTheApp, MemoryPairing server,
+      Told serverTold) {
+    MemoryLink[] links = MemoryLink.pair();
+    Link appLink = eachSendOfTheApp.isZero() ? links[1] : new SlowLink(links[1], scheduler, eachSendOfTheApp);
+    Session appSession = Session.listening(appLink, app, appTold, SessionTest.hello("investor-site", Kind.APP, 1),
+        PATIENT, scheduler, RANDOM);
+    links[0].deliverTo(appSession);
+    Session serverSession = Session.connecting(links[0], server, serverTold,
+        SessionTest.hello("modcron-1", Kind.SERVER, 1), PATIENT, scheduler, RANDOM);
+    links[1].deliverTo(serverSession);
+    return new Sides(appSession, serverSession, List.of(links));
+  }
+
+  @Test
+  void theGoodbyeArrivesWhileAnotherThreadSendsChunksWithoutPause() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    Told appTold = new Told();
+    Told serverTold = new Told();
+    // slow enough that the sender, which takes its turn again at once, leaves the goodbye few chances in its second
+    Sides sides = open(app, appTold, Duration.ofMillis(300), server, serverTold);
+    appTold.opened.get(10, TimeUnit.SECONDS);
+    serverTold.opened.get(10, TimeUnit.SECONDS);
+
+    CountDownLatch underWay = new CountDownLatch(2);
+    CompletableFuture<String> sender = new CompletableFuture<>();
+    Thread.ofPlatform().daemon().start(() -> {
+      try {
+        while (true) {
+          sides.app().send(new Chunk(UUID.randomUUID(), 0, 0, ByteBuffer.allocate(60_000)));
+          underWay.countDown();
+        }
+      } catch (SessionClosed e) {
+        sender.complete(e.getMessage());
+      }
+    });
+    assertThat(underWay.await(10, TimeUnit.SECONDS)).isTrue();
+
+    sides.app().closeUnpaired("unpaired by investor-site");
+
+    assertThat(sides.app().saidUnpaired()).as("the goodbye went out").isTrue();
+    assertThat(serverTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("unpaired by investor-site");
+    assertThat(sides.server().otherSideUnpaired()).isTrue();
+    assertThat(sides.server().otherSideSaidBye()).isTrue();
+    assertThat(sides.app().otherSideSaidBye()).isFalse();
+    assertThat(sender.get(10, TimeUnit.SECONDS)).as("why the sender stopped").isEqualTo("unpaired by investor-site");
+  }
+
+  @Test
+  void aLostConnectionIsNotTakenForAGoodbye() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    Told appTold = new Told();
+    Told serverTold = new Told();
+    Sides sides = open(app, appTold, Duration.ZERO, server, serverTold);
+    appTold.opened.get(10, TimeUnit.SECONDS);
+    serverTold.opened.get(10, TimeUnit.SECONDS);
+    sides.links().get(1).close("cut");
+    serverTold.closed.get(10, TimeUnit.SECONDS);
+    assertThat(sides.server().otherSideSaidBye()).isFalse();
+  }
+
+  /** Closed on another thread while the listener is still being told that the session opened. */
+  @Test
+  void aListenerHearsThatItClosedOnlyAfterItHasHeardThatItOpened() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    CountDownLatch closeReturned = new CountDownLatch(1);
+    Told appTold = new Told() {
+      @Override
+      public void opened(Session session, Hello other) {
+        Thread closing = Thread.ofPlatform().start(() -> {
+          session.close("stopping");
+          closeReturned.countDown();
+        });
+        try {
+          closing.join(10_000);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+        super.opened(session, other);
+      }
+    };
+    Sides sides = open(app, appTold, Duration.ZERO, server, new Told());
+    assertThat(appTold.closed.get(20, TimeUnit.SECONDS)).isEqualTo("stopping");
+    assertThat(closeReturned.await(0, TimeUnit.SECONDS)).as("the close did not wait for the listener").isTrue();
+    assertThat(appTold.heard).containsExactly("opened", "closed");
+    assertThat(sides.app().isClosed()).isTrue();
+  }
+
+  /** As a side does that finds, when told of a new session, that it does not want it. */
+  @Test
+  void aListenerThatClosesWhileItIsToldOfTheOpeningHearsOfTheClosingAtOnceAndOneTime() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    List<Boolean> closedWithinTheCall = new CopyOnWriteArrayList<>();
+    Told appTold = new Told() {
+      @Override
+      public void opened(Session session, Hello other) {
+        super.opened(session, other);
+        session.close("not wanted");
+        closedWithinTheCall.add(closed.isDone());
+      }
+    };
+    Told serverTold = new Told();
+    open(app, appTold, Duration.ZERO, server, serverTold);
+    assertThat(serverTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("not wanted");
+    assertThat(appTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("not wanted");
+    assertThat(closedWithinTheCall).containsExactly(true);
+    assertThat(appTold.heard).containsExactly("opened", "closed");
+  }
+
+  @Test
+  void aWrongTokenIsARefusedKeyAndTheCodeStaysOpenForTheRightOne() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    PairingCode code = app.make(null);
+    MemoryPairing stranger = new MemoryPairing("modcron-9");
+    stranger.paste(new PairingCode(code.address(), "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", code.fingerprint(),
+        code.name(), code.expires()));
+    Told appTold = new Told();
+    Told strangerTold = new Told();
+    Sides refused = open(app, appTold, Duration.ZERO, stranger, strangerTold);
+    assertThat(strangerTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo(PairingWords.notIssuedHere("investor-site"));
+    appTold.closed.get(10, TimeUnit.SECONDS);
+    assertThat(refused.app().refusedOtherKey()).isTrue();
+
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(code);
+    Told paired = new Told();
+    Sides right = open(app, paired, Duration.ZERO, server, new Told());
+    paired.opened.get(10, TimeUnit.SECONDS);
+    assertThat(right.app().refusedOtherKey()).isFalse();
+    right.app().close("done");
+  }
+
+  @Test
+  void anAcceptorClosesASessionStillInItsHandshakeAndTakesNoMore() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    List<Told> told = new CopyOnWriteArrayList<>();
+    Acceptor acceptor = new Acceptor(link -> {
+      Told one = new Told();
+      told.add(one);
+      return Session.listening(link, app, one, SessionTest.hello("investor-site", Kind.APP, 1), PATIENT, scheduler,
+          RANDOM);
+    });
+    MemoryLink[] first = MemoryLink.pair();
+    first[0].deliverTo(acceptor.accept(first[1]));
+    Told serverTold = new Told();
+    first[1].deliverTo(Session.connecting(first[0], server, serverTold,
+        SessionTest.hello("modcron-1", Kind.SERVER, 1), PATIENT, scheduler, RANDOM));
+    told.getFirst().opened.get(10, TimeUnit.SECONDS);
+    serverTold.opened.get(10, TimeUnit.SECONDS);
+    // the second says nothing: its handshake does not end
+    List<String> silentClosed = new CopyOnWriteArrayList<>();
+    Session silent = acceptor.accept(recording(silentClosed));
+    assertThat(acceptor.size()).isEqualTo(2);
+
+    acceptor.close("this side is stopping");
+
+    assertThat(silent.isClosed()).isTrue();
+    assertThat(silentClosed).containsExactly("this side is stopping");
+    assertThat(told.get(1).heard).containsExactly("closed");
+    assertThat(serverTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("this side is stopping");
+    told.getFirst().closed.get(10, TimeUnit.SECONDS);
+    assertThat(acceptor.size()).isZero();
+
+    List<String> lateClosed = new CopyOnWriteArrayList<>();
+    assertThat(acceptor.accept(recording(lateClosed))).isNull();
+    assertThat(lateClosed).hasSize(1);
+    assertThat(told).hasSize(2);
+  }
+
+  @Test
+  void anAcceptorLetsGoOfASessionThatEnds() {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    try (Acceptor acceptor = new Acceptor(link -> Session.listening(link, app, new Told(),
+        SessionTest.hello("investor-site", Kind.APP, 1), PATIENT, scheduler, RANDOM))) {
+      Session session = acceptor.accept(recording(new CopyOnWriteArrayList<>()));
+      assertThat(acceptor.size()).isEqualTo(1);
+      session.linkClosed("gone");
+      assertThat(acceptor.size()).isZero();
+    }
+  }
+
+  private static Link recording(List<String> closes) {
+    return new Link() {
+      @Override
+      public CompletableFuture<Void> send(ByteBuffer message) {
+        return CompletableFuture.completedFuture(null);
+      }
+
+      @Override
+      public void close(String reason) {
+        closes.add(reason);
+      }
+    };
+  }
+}

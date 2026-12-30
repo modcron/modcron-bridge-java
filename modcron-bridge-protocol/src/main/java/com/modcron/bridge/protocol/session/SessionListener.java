@@ -107,7 +107,8 @@ public interface SessionListener {
   void chunk(Session session, Chunk chunk);
 
   /**
-   * The session is over. Called once, whether it opened or not.
+   * The session is over. Called once, whether it opened or not, and not before {@link #opened} has returned when it
+   * did (unless {@code opened} itself closed the session).
    *
    * @param session the session
    * @param reason why, in words: the other side's {@code bye} reason when it sent one

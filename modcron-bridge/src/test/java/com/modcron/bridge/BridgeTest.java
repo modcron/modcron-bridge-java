@@ -79,6 +79,27 @@ class BridgeTest {
     }
   }
 
+  /** The web server has accepted a connection whose handshake has not come: the app closes it too when it stops. */
+  @Test
+  void anAppThatStopsClosesAConnectionStillInItsHandshake() {
+    app = Bridge.builder().name("investor-site").dataDir(dir.resolve("app")).build();
+    List<String> closes = new CopyOnWriteArrayList<>();
+    Session session = app.accept(new Link() {
+      @Override
+      public CompletableFuture<Void> send(ByteBuffer message) {
+        return CompletableFuture.completedFuture(null);
+      }
+
+      @Override
+      public void close(String reason) {
+        closes.add(reason);
+      }
+    });
+    app.close();
+    assertThat(session.isClosed()).isTrue();
+    assertThat(closes).containsExactly("the app is stopping");
+  }
+
   @Test
   void eventsCallsAndHandlersCrossBothWays() throws Exception {
     Invites invites = new Invites();

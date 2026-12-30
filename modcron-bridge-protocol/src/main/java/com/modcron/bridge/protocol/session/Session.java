@@ -78,8 +78,18 @@ public final class Session {
   private volatile boolean otherSideUnpaired;
   private volatile boolean saidUnpaired;
   private volatile boolean refusedOtherKey;
+  private volatile boolean otherSideSaidBye;
   private volatile String closeReason;
   private volatile long askedNanos;
+  /** Set once this side has begun to close, with why: from then on nothing new is sent but the {@code bye}. */
+  private volatile String closing;
+  /** The thread that tells the listener that the session opened, while it does (under {@code stateLock}). */
+  private Thread tellingOpened;
+  /** Whether the session closed while the listener was told that it opened (under {@code stateLock}). */
+  private boolean closedMeanwhile;
+  /** Told when the session is over, after the listener (under {@code stateLock}). */
+  private Runnable whenOver;
+  private boolean over;
 
   private Session(boolean connecting, Link link, Pairing pairing, SessionListener listener, Hello ownHello,
       Timing timing, ScheduledExecutorService scheduler, SecureRandom random) {
@@ -196,7 +206,8 @@ public final class Session {
 
   /**
    * {@return whether this side refused the other side's key after the handshake} (not pinned, and no pairing code
-   * that takes it): at once, or while waiting for its {@code hello}, whichever side closes first. Set before the
+   * that takes it): at once, while waiting for its {@code hello}, whichever side closes first, or because the token in
+   * its {@code hello} was not that of the open code. Set before the
    * listener hears that the session closed.
    */
   public boolean refusedOtherKey() {
@@ -204,16 +215,25 @@ public final class Session {
   }
 
   /**
+   * {@return whether the other side ended the session itself, with a {@code bye}} False when the connection was lost or
+   * this side closed. Set before the listener hears that the session closed.
+   */
+  public boolean otherSideSaidBye() {
+    return otherSideSaidBye;
+  }
+
+  /**
    * Sends a frame. Its parts go out together; frames from several threads do not mix.
    *
    * @param frame the frame
    * @return the bytes of its JSON
-   * @throws SessionClosed if the session is closed (or closes while sending)
+   * @throws SessionClosed if the session is closed or closing (or closes while sending)
    */
   public int send(Frame frame) {
     FrameCodec.Encoded encoded = FrameCodec.encode(frame);
     sendLock.lock();
     try {
+      requireNotClosing();
       for (byte[] part : encoded.parts()) {
         sendEncrypted(part);
       }
@@ -227,12 +247,13 @@ public final class Session {
    * Sends an attachment chunk.
    *
    * @param chunk the chunk
-   * @throws SessionClosed if the session is closed (or closes while sending)
+   * @throws SessionClosed if the session is closed or closing (or closes while sending)
    */
   public void send(Chunk chunk) {
     byte[] plaintext = FrameCodec.encode(chunk);
     sendLock.lock();
     try {
+      requireNotClosing();
       sendEncrypted(plaintext);
     } finally {
       sendLock.unlock();
@@ -240,8 +261,9 @@ public final class Session {
   }
 
   /**
-   * Closes on purpose: sends {@code bye} with the reason (when the transport is up) and closes the link. When the
-   * connection accepts nothing more, the {@code bye} is left out after at most 2 seconds, and the log says so.
+   * Closes on purpose: sends {@code bye} with the reason (when the transport is up) and closes the link. From here on
+   * no other send begins, so the {@code bye} waits only for the frame or chunk under way. When the connection accepts
+   * nothing more, the {@code bye} is left out after at most 2 seconds, and the log says so.
    *
    * @param reason why, in words
    */
@@ -265,6 +287,7 @@ public final class Session {
     if (state == State.CLOSED) {
       return;
     }
+    closing = reason == null ? "this side is closing" : reason;
     if (transport != null) {
       try {
         if (!sayBye(new Bye(reason, unpaired)) && state != State.CLOSED) {
@@ -343,7 +366,10 @@ public final class Session {
     } catch (ProtocolViolation e) {
       close("protocol broken: " + e.getMessage());
     } catch (SessionClosed e) {
-      finish(e.getMessage());
+      // a send refused because this side is closing on another thread: that thread says the bye and ends the session
+      if (closing == null) {
+        finish(e.getMessage());
+      }
     } catch (RuntimeException e) {
       // a bad key from the other side, a pairing file that cannot be saved, a listener that failed: never leave the
       // session open and silent until the liveness timeout
@@ -415,6 +441,7 @@ public final class Session {
         byeReason = bye.reason() == null || bye.reason().isBlank() ? "the other side closed" : bye.reason();
         // only over an open session is the sender known to hold the pinned key: anyone else could unpair this side
         otherSideUnpaired = bye.unpaired() && state == State.OPEN;
+        otherSideSaidBye = true;
         finish(byeReason);
       }
       case Hello hello -> hello(hello);
@@ -455,6 +482,7 @@ public final class Session {
       case Pairing.Verdict.Make make -> {
         String words = pairing.acceptToken(otherStaticKey, hello);
         if (words != null) {
+          refusedOtherKey = true;
           close(words);
           return;
         }
@@ -466,12 +494,25 @@ public final class Session {
       }
     }
     synchronized (stateLock) {
-      if (state != State.HELLO) {
+      if (state != State.HELLO || closing != null) {
+        // closed, or closing on another thread: it never opens
         return;
       }
       state = State.OPEN;
+      tellingOpened = Thread.currentThread();
     }
-    listener.opened(this, hello);
+    try {
+      listener.opened(this, hello);
+    } finally {
+      boolean tellClosed;
+      synchronized (stateLock) {
+        tellingOpened = null;
+        tellClosed = closedMeanwhile;
+      }
+      if (tellClosed) {
+        tellClosed();
+      }
+    }
   }
 
   /** The same words whichever side writes them: the newer side first. */
@@ -488,6 +529,14 @@ public final class Session {
   private Hello withToken(String token) {
     return new Hello(ownHello.protocol(), ownHello.kind(), ownHello.id(), ownHello.name(), ownHello.software(),
         ownHello.maxMessageBytes(), ownHello.windowBytes(), token);
+  }
+
+  /** Called with {@code sendLock} held: a send that waited for it while this side began to close does not begin. */
+  private void requireNotClosing() {
+    String why = closing;
+    if (why != null) {
+      throw new SessionClosed(closeReason == null ? why : closeReason);
+    }
   }
 
   private void requireOpen() {
@@ -573,8 +622,46 @@ public final class Session {
     try {
       link.close(reason);
     } finally {
-      listener.closed(this, reason);
+      boolean later;
+      synchronized (stateLock) {
+        // another thread is telling the listener that the session opened: it tells the closing next, in that order
+        later = tellingOpened != null && tellingOpened != Thread.currentThread();
+        closedMeanwhile = later;
+      }
+      if (!later) {
+        tellClosed();
+      }
     }
+  }
+
+  private void tellClosed() {
+    try {
+      listener.closed(this, closeReason);
+    } finally {
+      Runnable told;
+      synchronized (stateLock) {
+        over = true;
+        told = whenOver;
+      }
+      if (told != null) {
+        told.run();
+      }
+    }
+  }
+
+  /**
+   * For what holds sessions: runs once the listener has heard that the session closed, or now if it has.
+   *
+   * @param told what to run
+   */
+  void whenOver(Runnable told) {
+    synchronized (stateLock) {
+      if (!over) {
+        whenOver = told;
+        return;
+      }
+    }
+    told.run();
   }
 
   @Override
