@@ -69,7 +69,8 @@ CreditCheck c = bridge.call("credit-check", request, Duration.ofSeconds(10), Cre
 Calls and answers carry files too: `bridge.call(..., new Attachment("cv.pdf", "application/pdf", path))`;
 `bridge.callForAnswer(...)` returns the answer's value with its attachments; a handler answers with files by returning
 `BridgeAnswer.of(value, attachments...)`. A handler finds the files that came with a message in
-`BridgeContext.attachments()`.
+`BridgeContext.attachments()`. A call's file is opened when the call is sent; deleting it afterwards does not stop the
+send. Do not change it while it is sent, which may go on after the call has timed out.
 
 A handler that throws sends its words back to the Modcron node's error output. **A handler may see a message again after a
 crash, with the same `BridgeContext` id: make it safe to repeat, or check the id.** (At most the message in hand per

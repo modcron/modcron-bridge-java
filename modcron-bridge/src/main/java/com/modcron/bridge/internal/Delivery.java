@@ -14,8 +14,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
-import java.nio.file.Files;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -117,7 +120,7 @@ public final class Delivery implements AutoCloseable {
     String busyFrom;
     /**
      * Acknowledged refused or too large, perhaps while its attachments are still being sent: the other side drops the
-     * chunks still to come, and the files may be deleted from now on.
+     * chunks still to come, so they are left out.
      */
     volatile boolean refused;
 
@@ -211,7 +214,7 @@ public final class Delivery implements AutoCloseable {
    * Starts a call: it is sent as soon as the window allows, and withdrawn if its time runs out first.
    *
    * @param msg the call, its attachment list filled in
-   * @param files the files of its attachments, in the order of its list; read while the call is sent
+   * @param files the files of its attachments, in the order of its list; opened when the call is sent, read while it is
    * @param timeout how long the caller waits
    * @return completes with the answer, or with {@link BridgeTimedOut} or {@link BridgeRefused}
    */
@@ -617,49 +620,78 @@ public final class Delivery implements AutoCloseable {
     }
     List<AttachmentInfo> attachments = frame instanceof Frame.Msg m ? m.attachments()
         : ((Frame.Answer) frame).attachments();
-    for (int index = 0; index < attachments.size(); index++) {
-      Path file = item.call != null ? item.call.files.get(index) : outbox.attachmentFile(item.id, index);
-      long size;
-      try {
-        size = Files.size(file);
-      } catch (IOException e) {
-        throw new NotSendable("not sent: its attachment " + attachments.get(index).name() + " is gone");
+    // all opened before the frame goes: once it is out the other side waits for every chunk, and a caller may delete
+    // its files as soon as its call has timed out, while they are still being sent
+    List<FileChannel> files = openAttachments(item, attachments);
+    try {
+      on.send(frame);
+      for (int index = 0; index < attachments.size(); index++) {
+        sendAttachment(on, item, index, files.get(index), attachments.get(index));
       }
-      if (size < attachments.get(index).size()) {
-        throw new NotSendable("not sent: its attachment " + attachments.get(index).name()
-            + " is shorter than when it was attached");
-      }
+    } finally {
+      closeAll(files);
     }
-    on.send(frame);
-    for (int index = 0; index < attachments.size(); index++) {
-      Path file = item.call != null ? item.call.files.get(index) : outbox.attachmentFile(item.id, index);
-      sendAttachment(on, item, index, file, attachments.get(index).size());
+  }
+
+  /** Opens the files of a message's attachments; if one cannot be sent whole, none stays open. */
+  private List<FileChannel> openAttachments(Item item, List<AttachmentInfo> attachments) {
+    List<FileChannel> files = new ArrayList<>();
+    try {
+      for (int index = 0; index < attachments.size(); index++) {
+        Path file = item.call != null ? item.call.files.get(index) : outbox.attachmentFile(item.id, index);
+        String name = attachments.get(index).name();
+        try {
+          FileChannel opened = FileChannel.open(file, StandardOpenOption.READ);
+          files.add(opened);
+          if (opened.size() < attachments.get(index).size()) {
+            throw new NotSendable("not sent: its attachment " + name + " is shorter than when it was attached");
+          }
+        } catch (NoSuchFileException e) {
+          throw new NotSendable("not sent: its attachment " + name + " is gone");
+        } catch (IOException e) {
+          throw new NotSendable("not sent: its attachment " + name + " cannot be read: " + e.getMessage());
+        }
+      }
+      return files;
+    } catch (NotSendable e) {
+      closeAll(files);
+      throw e;
+    }
+  }
+
+  private static void closeAll(List<FileChannel> files) {
+    for (FileChannel file : files) {
+      try {
+        file.close();
+      } catch (IOException e) {
+        LOG.log(Level.FINE, "closing an attachment", e);
+      }
     }
   }
 
   /** Sends an attachment's chunks; once its message is refused, the rest is left out. */
-  private static void sendAttachment(Session on, Item item, int index, Path file, long size) {
-    if (item.refused) {
-      return;
-    }
+  private static void sendAttachment(Session on, Item item, int index, FileChannel file, AttachmentInfo info) {
     byte[] buffer = new byte[FrameCodec.MAX_CHUNK_DATA_BYTES];
-    try (InputStream in = Files.newInputStream(file)) {
+    // closed with its channel, by the caller
+    InputStream in = Channels.newInputStream(file);
+    try {
       long offset = 0;
       int n;
-      while (!item.refused && offset < size
-          && (n = in.readNBytes(buffer, 0, (int) Math.min(buffer.length, size - offset))) > 0) {
+      while (!item.refused && offset < info.size()
+          && (n = in.readNBytes(buffer, 0, (int) Math.min(buffer.length, info.size() - offset))) > 0) {
         on.send(new Chunk(item.id, index, offset, ByteBuffer.wrap(buffer.clone(), 0, n)));
         offset += n;
       }
-      if (offset != size && !item.refused) {
+      if (offset != info.size() && !item.refused) {
         throw new IOException("the file is shorter than when it was attached");
       }
     } catch (IOException e) {
       if (item.refused) {
-        // the refusal came between the check and the read, and the file went with it
+        // the refusal came between the check and the read: the rest is left out anyway
         return;
       }
-      throw new UncheckedIOException("cannot read an attachment of " + item.id + ": " + e.getMessage(), e);
+      throw new UncheckedIOException("cannot read the attachment " + info.name() + " of " + item.id + ": "
+          + e.getMessage(), e);
     }
   }
 

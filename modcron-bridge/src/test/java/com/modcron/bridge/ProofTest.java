@@ -436,11 +436,68 @@ class ProofTest {
   }
 
   /**
-   * An attachment that goes missing after its message's frame was sent, with no refusal to explain it: the message is
-   * given up in words and the connection ends in words, as the other side waits for the chunks; the next one arrives.
+   * A caller may delete its files once its call has timed out, though the app is still sending it: every chunk goes, so
+   * the other side is left with nothing half received, the connection stays, and the next message arrives once.
    */
   @Test
-  void anAttachmentGoneAfterItsMessageWasSentEndsTheConnectionInWords() throws Exception {
+  void filesDeletedOnceTheirCallHasTimedOutLeaveTheConnectionUp() throws Exception {
+    pairAndStart(settings());
+    Path one = dir.resolve("one.bin");
+    Path two = dir.resolve("two.bin");
+    Files.write(one, new byte[300_000]);
+    Files.write(two, new byte[300_000]);
+    // the call's frame goes, and its send completes only once the caller has deleted the files
+    wire.holdAppMessagesUntil(() -> !Files.exists(one) && !Files.exists(two));
+    assertThatThrownBy(() -> app.call("document", new Document("late"), Duration.ofMillis(300), Void.class,
+        new Attachment("one.bin", "application/octet-stream", one),
+        new Attachment("two.bin", "application/octet-stream", two))).isInstanceOf(BridgeTimedOut.class);
+    Files.delete(one);
+    Files.delete(two);
+    Path file = dir.resolve("doc.bin");
+    Files.write(file, new byte[50_000]);
+    app.send(new Document("fine"), new Attachment("fine.bin", "application/octet-stream", file));
+    awaitTrue(() -> app.status().counts().waiting() == 0);
+    assertThat(flows.documents).containsExactly("fine.bin 50000 " + sha256(file));
+    assertThat(modcron.closeReasons()).isEmpty();
+    Path incoming = dir.resolve("modcron").resolve("incoming");
+    awaitTrue(() -> filesIn(incoming).isEmpty());
+  }
+
+  /** The outbox's copy of an attachment, deleted once its message's frame was sent, still arrives whole. */
+  @Test
+  void anAttachmentDeletedAfterItsMessageWasSentStillArrivesWhole() throws Exception {
+    pairAndStart(settings());
+    Path kept = dir.resolve("app").resolve("outbox").resolve("att");
+    java.util.concurrent.atomic.AtomicInteger deleted = new java.util.concurrent.atomic.AtomicInteger();
+    // the frame's send completes only once the outbox's copy is gone
+    wire.holdAppMessagesUntil(() -> {
+      for (Path copy : filesIn(kept)) {
+        try {
+          Files.delete(copy);
+        } catch (java.io.IOException e) {
+          throw new java.io.UncheckedIOException(e);
+        }
+        deleted.incrementAndGet();
+      }
+      return true;
+    });
+    Path file = dir.resolve("doc.bin");
+    Files.write(file, new byte[50_000]);
+    app.send(new Document("deleted"), new Attachment("deleted.bin", "application/octet-stream", file));
+    awaitTrue(() -> app.status().counts().waiting() == 0);
+    assertThat(deleted.get()).isEqualTo(1);
+    assertThat(flows.documents).containsExactly("deleted.bin 50000 " + sha256(file));
+    assertThat(app.status().counts().failed()).isZero();
+    assertThat(modcron.closeReasons()).isEmpty();
+  }
+
+  /**
+   * An attachment that can no longer be read whole once its message's frame was sent: the message is given up and the
+   * connection ends, both in words that name the attachment, as the other side waits for the chunks; the next message
+   * arrives.
+   */
+  @Test
+  void anAttachmentCutShortAfterItsMessageWasSentEndsTheConnectionInWordsThatNameIt() throws Exception {
     pairAndStart(settings());
     List<String> givenUp = new CopyOnWriteArrayList<>();
     app.addListener(new BridgeListener() {
@@ -450,32 +507,40 @@ class ProofTest {
       }
     });
     Path kept = dir.resolve("app").resolve("outbox").resolve("att");
-    java.util.concurrent.atomic.AtomicBoolean deleted = new java.util.concurrent.atomic.AtomicBoolean();
-    // the frame's send completes only once the outbox's copy is gone
+    java.util.concurrent.atomic.AtomicBoolean cut = new java.util.concurrent.atomic.AtomicBoolean();
+    // the frame's send completes only once the outbox's copy is cut short
     wire.holdAppMessagesUntil(() -> {
-      if (!deleted.get()) {
-        try (java.util.stream.Stream<Path> files = Files.list(kept)) {
-          for (Path copy : files.toList()) {
-            Files.delete(copy);
+      if (!cut.getAndSet(true)) {
+        for (Path copy : filesIn(kept)) {
+          try (var channel = java.nio.channels.FileChannel.open(copy, java.nio.file.StandardOpenOption.WRITE)) {
+            channel.truncate(100);
+          } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
           }
-        } catch (java.io.IOException e) {
-          throw new java.io.UncheckedIOException(e);
         }
-        deleted.set(true);
       }
       return true;
     });
     Path file = dir.resolve("doc.bin");
     Files.write(file, new byte[50_000]);
-    UUID gone = app.send(new Document("gone"), new Attachment("gone.bin", "application/octet-stream", file));
+    UUID shorter = app.send(new Document("cut"), new Attachment("cut.bin", "application/octet-stream", file));
     awaitTrue(() -> !givenUp.isEmpty());
-    assertThat(givenUp).singleElement().asString()
-        .startsWith(gone + " document: this side failed while sending it: cannot read an attachment of " + gone);
-    awaitTrue(() -> modcron.closeReasons().size() == 1);
+    String why = "cannot read the attachment cut.bin of " + shorter + ": the file is shorter than when it was attached";
+    assertThat(givenUp).containsExactly(shorter + " document: this side failed while sending it: " + why);
+    awaitTrue(() -> !modcron.closeReasons().isEmpty());
+    assertThat(modcron.closeReasons()).containsExactly("this side failed while sending: " + why);
     app.send(new Document("fine"), new Attachment("fine.bin", "application/octet-stream", file));
     awaitTrue(() -> flows.documents.stream().anyMatch(d -> d.startsWith("fine.bin")));
-    assertThat(flows.documents).noneMatch(d -> d.startsWith("gone.bin"));
+    assertThat(flows.documents).noneMatch(d -> d.startsWith("cut.bin"));
     assertThat(app.status().counts().failed()).isEqualTo(1);
+  }
+
+  private static List<Path> filesIn(Path folder) {
+    try (java.util.stream.Stream<Path> files = Files.list(folder)) {
+      return files.toList();
+    } catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException(e);
+    }
   }
 
   @Test

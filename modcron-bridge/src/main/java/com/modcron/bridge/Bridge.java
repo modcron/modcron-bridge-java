@@ -214,7 +214,8 @@ public final class Bridge implements AutoCloseable {
    * other events of its name, whenever Modcron is connected and takes the name.
    *
    * @param event a record annotated {@link BridgeEvent}
-   * @param attachments files to send with it (copied into the outbox)
+   * @param attachments files to send with it, copied into the outbox before this returns: changing or deleting them
+   *     afterwards does not stop the send
    * @return the event's message id
    * @throws BridgeOutboxFull if the outbox holds its most messages or bytes
    */
@@ -250,7 +251,8 @@ public final class Bridge implements AutoCloseable {
    * @param request the request, written as JSON
    * @param timeout how long to wait; a call not acknowledged by then is withdrawn and never handed on
    * @param answerType the answer's type, read from JSON ({@code Void.class} for none)
-   * @param attachments files to send with the call, read while it is sent (they must not change before it returns)
+   * @param attachments files to send with the call. A file is opened when the call is sent; deleting it afterwards does
+   *     not stop the send. It must not be changed while it is sent, which may go on after the call has timed out
    * @return the answer
    * @throws BridgeOffline if the other side is not connected
    * @throws BridgeRefused if nothing takes the name, or the other side refused or failed, in its words
@@ -283,7 +285,8 @@ public final class Bridge implements AutoCloseable {
    * @param request the request, written as JSON
    * @param timeout how long to wait; a call not acknowledged by then is withdrawn and never handed on
    * @param answerType the answer's type, read from JSON ({@code Void.class} for none)
-   * @param attachments files to send with the call, read while it is sent (they must not change before it returns)
+   * @param attachments files to send with the call. A file is opened when the call is sent; deleting it afterwards does
+   *     not stop the send. It must not be changed while it is sent, which may go on after the call has timed out
    * @return the answer's value and attachments (the attachments' files are the caller's to move or delete)
    * @throws BridgeOffline if the other side is not connected
    * @throws BridgeRefused if nothing takes the name, or the other side refused or failed, in its words
