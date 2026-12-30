@@ -149,6 +149,55 @@ class UnpairingTest {
     assertThat(downs.getFirst().state()).isEqualTo(BridgeStatus.State.UNPAIRED);
   }
 
+  /** Guards against a second up with no down between: an app that counts ups and downs would never get back to zero. */
+  @Test
+  void aNewerConnectionThatReplacesAnOpenOneIsToldAsDownAndThenUp() throws Exception {
+    pairWithAStandInThatTakesNothing();
+    // only the stand-in notices that the connection is dead, so its next one finds the app still up
+    wire.halfCut(false, 20);
+    awaitTrue(() -> told.size() >= 2);
+    // a copy: the next up may come while the first two are looked at
+    assertThat(List.copyOf(told).subList(0, 2)).as("what the listener was told first").containsExactly("up", "down");
+    assertThat(downs.getFirst().state()).isEqualTo(BridgeStatus.State.DOWN);
+    assertThat(downs.getFirst().reason()).isEqualTo("replaced by a newer connection");
+    awaitTrue(() -> told.size() >= 3);
+    assertThat(app.status().isUp()).isTrue();
+    assertThat(app.status().reason()).isNull();
+    app.unpair();
+    awaitTrue(() -> told.size() >= 4);
+    assertThat(told).as("what the listener was told").containsExactly("up", "down", "up", "down");
+  }
+
+  @Test
+  void aListenerThatClosesTheAppAsItsConnectionIsReplacedHearsNoFurtherUp() throws Exception {
+    java.util.concurrent.CountDownLatch closed = new java.util.concurrent.CountDownLatch(1);
+    app = Bridge.builder().name("test-app").dataDir(dir.resolve("app")).build();
+    app.addListener(new BridgeListener() {
+      @Override
+      public void up(BridgeStatus status) {
+        told.add("up");
+      }
+
+      @Override
+      public void down(BridgeStatus status) {
+        told.add("down");
+        app.close();
+        closed.countDown();
+      }
+    });
+    String code = app.newPairingCode(URI.create("ws://localhost/modcron-bridge")).text();
+    modcron = standIn("modcron");
+    modcron.paste(code);
+    modcron.start();
+    awaitTrue(() -> told.contains("up"));
+    wire.halfCut(false, 20);
+    assertThat(closed.await(15, java.util.concurrent.TimeUnit.SECONDS)).as("told down, and closed: %s", told).isTrue();
+    // the thread that told the down goes on to the up: give a wrong one the time to show
+    Thread.sleep(500);
+    assertThat(told).as("what the listener was told").containsExactly("up", "down");
+    assertThat(app.status().isUp()).isFalse();
+  }
+
   @Test
   void aDownThatWaitsForASlowListenerIsToldAlsoWhenTheNextConnectionIsHere() throws Exception {
     // the listener is still in its up when the app notices that the connection is silent; the next connection comes

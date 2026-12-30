@@ -100,6 +100,7 @@ public final class Bridge implements AutoCloseable {
   private final AtomicLong repeats = new AtomicLong();
   private static final String STOPPING = "the app is stopping";
   private static final String NOT_CONNECTED_YET = "not connected yet";
+  private static final String REPLACED = "replaced by a newer connection";
   /** For a connection closed at once: nobody is told of it. */
   private static final SessionListener NOBODY = new SessionListener() {
     @Override
@@ -395,13 +396,16 @@ public final class Bridge implements AutoCloseable {
     }
   }
 
-  /** {@return how the bridge is now} */
+  /**
+   * {@return how the bridge is now} While a newer connection replaces one that is still open, this says {@code DOWN} for
+   * as long as listeners are being told that the older one is down.
+   */
   public BridgeStatus status() {
     synchronized (stateLock) {
       BridgeStatus.State state;
       if (pairing.isPaired()) {
         // not before the listeners are told: whoever reads UP here may count on a down to come. While a newer
-        // connection replaces the one they were told of, it stays UP
+        // connection replaces the one they were told of, it stays UP until they are told that one is down
         state = current != null && current.isOpen() && toldUp != null ? BridgeStatus.State.UP
             : BridgeStatus.State.DOWN;
       } else {
@@ -639,6 +643,18 @@ public final class Bridge implements AutoCloseable {
     return version == null ? "dev" : version;
   }
 
+  /** Tells the listeners that heard the last up, under {@code tellLock}, once {@code toldUp} is null. */
+  private void tellDown() {
+    BridgeStatus status = status();
+    int left = toldUpTo;
+    for (BridgeListener listener : listeners) {
+      if (left-- == 0) {
+        break;
+      }
+      listener.down(status);
+    }
+  }
+
   private final SessionListener sessionListener = new SessionListener() {
     @Override
     public void opened(Session session, Hello other) {
@@ -662,7 +678,7 @@ public final class Bridge implements AutoCloseable {
         return;
       }
       if (previous != null && previous != session) {
-        previous.close("replaced by a newer connection");
+        previous.close(REPLACED);
       }
       delivery.attach(session);
       try {
@@ -671,8 +687,26 @@ public final class Bridge implements AutoCloseable {
         return;
       }
       synchronized (tellLock) {
+        boolean replaces;
         synchronized (stateLock) {
-          // closed or replaced meanwhile: its down may have been said already, and must not be followed by up
+          // closed or replaced meanwhile: whoever did that tells the down of what listeners heard of
+          if (closed || current != session) {
+            return;
+          }
+          replaces = toldUp != null;
+          if (replaces) {
+            toldUp = null;
+            since = clock.instant();
+            reason = REPLACED;
+          }
+        }
+        if (replaces) {
+          // each up has its down, also when the bridge was never without a connection
+          tellDown();
+        }
+        synchronized (stateLock) {
+          // looked at again, as a listener may have closed the bridge in its down. Closed or replaced meanwhile: its
+          // down may have been said already, and must not be followed by up
           if (closed || current != session) {
             return;
           }
@@ -754,14 +788,7 @@ public final class Bridge implements AutoCloseable {
           }
         }
         if (down) {
-          BridgeStatus status = status();
-          int left = toldUpTo;
-          for (BridgeListener listener : listeners) {
-            if (left-- == 0) {
-              break;
-            }
-            listener.down(status);
-          }
+          tellDown();
         }
       }
     }
