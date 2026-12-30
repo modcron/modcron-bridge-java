@@ -12,6 +12,8 @@ import javax.tools.DiagnosticCollector;
 import javax.tools.JavaFileObject;
 import javax.tools.ToolProvider;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledForJreRange;
+import org.junit.jupiter.api.condition.JRE;
 
 /**
  * Every doc comment of this module stands on a declaration. The build fails on one that does not
@@ -22,7 +24,9 @@ import org.junit.jupiter.api.Test;
  * that is followed by a closing brace, which the lint never flags.
  */
 class DocCommentsAttachedTest {
+  // javac has the dangling-doc-comments lint from Java 23
   @Test
+  @EnabledForJreRange(min = JRE.JAVA_23)
   void everyDocCommentStandsOnADeclaration() throws Exception {
     List<Path> sources = sources();
     var javac = ToolProvider.getSystemJavaCompiler();
