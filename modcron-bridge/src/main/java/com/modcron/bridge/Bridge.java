@@ -101,6 +101,7 @@ public final class Bridge implements AutoCloseable {
   private static final String STOPPING = "the app is stopping";
   private static final String NOT_CONNECTED_YET = "not connected yet";
   private static final String REPLACED = "replaced by a newer connection";
+  private static final String PAIRING_ENDED = "the pairing this connection was made with has ended here";
   /** For a connection closed at once: nobody is told of it. */
   private static final SessionListener NOBODY = new SessionListener() {
     @Override
@@ -491,7 +492,7 @@ public final class Bridge implements AutoCloseable {
     if (session != null) {
       // the keys go as the session closes (see closed), before anyone hears it is down
       unpairing = session;
-      session.closeUnpaired("unpaired by " + name + ": make a new pairing code to pair again");
+      session.closeUnpaired(unpairedHereWords());
     }
     if (session == null || !session.saidUnpaired()) {
       pairing.unpair();
@@ -500,6 +501,19 @@ public final class Bridge implements AutoCloseable {
       // only while they are still this session's, so a pairing made since is never touched
       pairing.unpairIfStillPinned(session.otherStaticKey());
     }
+    // a connection that opened since the look above: one that opens only after this look finds its key gone itself
+    // (see opened), so one of the two always tells the other side
+    Session openedSince;
+    synchronized (stateLock) {
+      openedSince = current;
+    }
+    if (openedSince != null && !pairing.isPinned(openedSince.otherStaticKey())) {
+      openedSince.closeUnpaired(unpairedHereWords());
+    }
+  }
+
+  private String unpairedHereWords() {
+    return "unpaired by " + name + ": make a new pairing code to pair again";
   }
 
   /**
@@ -660,10 +674,13 @@ public final class Bridge implements AutoCloseable {
     public void opened(Session session, Hello other) {
       Session previous;
       boolean afterClose;
+      boolean pairingEnded;
       synchronized (stateLock) {
         afterClose = closed;
+        // its key was checked at the handshake: the app may have unpaired, or made or pasted a code, since
+        pairingEnded = !pairing.isPinned(session.otherStaticKey());
         previous = current;
-        if (!afterClose) {
+        if (!afterClose && !pairingEnded) {
           current = session;
           if (toldUp == null) {
             // still down as the status says it, until the listeners are told
@@ -675,6 +692,15 @@ public final class Bridge implements AutoCloseable {
       if (afterClose) {
         // its handshake finished after close(): it never becomes this bridge's connection, and nobody hears "up"
         session.close(STOPPING);
+        return;
+      }
+      if (pairingEnded) {
+        // never this bridge's connection, and nobody hears "up"
+        if (pairing.unpaired() != null) {
+          session.closeUnpaired(unpairedHereWords());
+        } else {
+          session.close(PAIRING_ENDED);
+        }
         return;
       }
       if (previous != null && previous != session) {

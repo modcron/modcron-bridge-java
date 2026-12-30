@@ -40,6 +40,8 @@ public final class MemoryWire implements Wire {
   private volatile java.util.function.BooleanSupplier towardsAppWhen;
   private volatile boolean towardsAppHeld;
   private volatile Pipe heldPipe;
+  /** For a test: run on the next connection just before its last handshake step, the other side's hello, is read. */
+  private volatile Runnable beforeAppReadsHello;
 
   /**
    * Makes a wire.
@@ -85,6 +87,11 @@ public final class MemoryWire implements Wire {
       return;
     }
     Pipe pipe = new Pipe();
+    if (beforeAppReadsHello != null) {
+      pipe.beforeHello = beforeAppReadsHello;
+      beforeAppReadsHello = null;
+      heldPipe = pipe;
+    }
     current = pipe;
     // the stand-in's session sends its first message while it is being made, so the app's answer can come back before
     // the pipe knows that session: what comes towards the stand-in waits until it is known, as a real client's does
@@ -222,15 +229,25 @@ public final class MemoryWire implements Wire {
     towardsAppWhen = when;
   }
 
+  /**
+   * For a test: on the next connection, runs this on the app's reading thread just before the app reads the stand-in's
+   * {@code hello}. The app has checked the stand-in's key by then, and the connection opens as it reads the hello.
+   *
+   * @param what what to run, once
+   */
+  public void beforeAppReadsHello(Runnable what) {
+    beforeAppReadsHello = what;
+  }
+
   /** {@return whether the connection asked for by {@link #holdTowardsAppUntil} has been made, and is held} */
   public boolean holdingTowardsApp() {
     return towardsAppHeld;
   }
 
   /**
-   * {@return the reason the app gave when it closed the connection asked for by {@link #holdTowardsAppUntil}, or null
-   * while it has not closed it} What the stand-in hears of that close depends on timing (the bye, or a send failing
-   * on the closing link); what the app said does not.
+   * {@return the reason the app gave when it closed the connection asked for by {@link #holdTowardsAppUntil} or
+   * {@link #beforeAppReadsHello}, or null while it has not closed it} What the stand-in hears of that close depends on
+   * timing (the bye, or a send failing on the closing link); what the app said does not.
    */
   public String heldConnectionClosedByApp() {
     Pipe pipe = heldPipe;
@@ -261,6 +278,9 @@ public final class MemoryWire implements Wire {
     final End toStandIn = new End(false);
     volatile Session appSession;
     volatile Session standInSession;
+    volatile Runnable beforeHello;
+    /** Messages handed to the app: two of the handshake, then the hello (on the app's reading thread only). */
+    private int handedToApp;
     private boolean over;
     /** Half-open: everything sent is lost, and only the side told knows. */
     volatile boolean dead;
@@ -437,6 +457,9 @@ public final class MemoryWire implements Wire {
             inTransit.release();
             Session far = towardsApp ? appSession : standInSession;
             if (!shut && !dead && far != null) {
+              if (towardsApp && ++handedToApp == 3 && beforeHello != null) {
+                beforeHello.run();
+              }
               far.received(copy);
             }
           });

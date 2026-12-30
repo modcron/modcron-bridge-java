@@ -180,6 +180,15 @@ public final class PairingFile implements Pairing {
     return pinned != null;
   }
 
+  /**
+   * {@return whether this is the key of the side pinned now}
+   *
+   * @param otherStaticKey the key of a session's other side
+   */
+  public synchronized boolean isPinned(byte[] otherStaticKey) {
+    return pinned != null && Arrays.equals(pinned, otherStaticKey);
+  }
+
   /** {@return whether a code made or pasted here is open} */
   public synchronized boolean isPairing() {
     return (made != null && !made.isExpired(clock.instant())) || pasted != null;
@@ -342,6 +351,10 @@ public final class PairingFile implements Pairing {
 
   @Override
   public synchronized void paired(byte[] otherStaticKey, Hello otherHello) {
+    if (pasted == null || !Fingerprint.of(otherStaticKey).equals(pasted.fingerprint())) {
+      // unpaired, or another code made or pasted, since the handshake: this must not bring the old pairing back
+      return;
+    }
     pasted = null;
     pinned = otherStaticKey.clone();
     otherName = otherHello.name();

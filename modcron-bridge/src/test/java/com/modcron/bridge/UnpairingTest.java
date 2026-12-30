@@ -110,6 +110,123 @@ class UnpairingTest {
     assertThat(downs.getFirst().state()).isEqualTo(BridgeStatus.State.UNPAIRED);
   }
 
+  /** The app has checked the other side's key, unpairs, and only then does the connection open. */
+  @Test
+  void anAppThatUnpairsWhileAConnectionIsOpeningTellsTheOtherSideAndNeverHearsUp() throws Exception {
+    pairWithAStandInThatTakesNothing();
+    wire.beforeAppReadsHello(app::unpair);
+    wire.cut();
+    awaitUnpairedAndTheOtherSideKnows();
+    assertThat(wire.heldConnectionClosedByApp())
+        .isEqualTo("unpaired by test-app: make a new pairing code to pair again");
+    assertThat(told).as("what the listener was told").containsExactly("up", "down");
+    assertThat(app.status().reason()).isEqualTo("Unpaired here: make a new pairing code to pair again");
+  }
+
+  /** As above, on the connection that would have paired an app into which the code was pasted. */
+  @Test
+  void anAppThatUnpairsWhileThePastedCodeIsPairingStaysUnpaired() throws Exception {
+    app = Bridge.builder().name("test-app").dataDir(dir.resolve("app")).events(Signup.class).build();
+    modcron = standIn("modcron");
+    app.pairWith(modcron.makeCode().text());
+    java.util.concurrent.atomic.AtomicBoolean unpaired = new java.util.concurrent.atomic.AtomicBoolean();
+    wire.beforeAppReadsHello(() -> {
+      app.unpair();
+      unpaired.set(true);
+    });
+    modcron.start();
+    awaitTrue(unpaired::get);
+    awaitUnpairedAndTheOtherSideKnows();
+  }
+
+  /** A new code ends the pairing too: the connection that was opening with the old key does not stay. */
+  @Test
+  void aConnectionOpeningWhileTheAppMakesANewCodeIsClosedInWords() throws Exception {
+    pairWithAStandInThatTakesNothing();
+    wire.beforeAppReadsHello(() -> app.newPairingCode(URI.create("ws://localhost/modcron-bridge")));
+    wire.cut();
+    awaitTrue(() -> wire.heldConnectionClosedByApp() != null);
+    assertThat(wire.heldConnectionClosedByApp())
+        .isEqualTo("the pairing this connection was made with has ended here");
+    assertThat(app.status().state()).isEqualTo(BridgeStatus.State.PAIRING);
+    assertThat(told).as("what the listener was told").containsExactly("up", "down");
+  }
+
+  /**
+   * Unpairs on another thread from just before a connection opens to about a millisecond after. Each time the other
+   * side unpairs too, or is refused in words when it connects again (it may miss the bye when a send of its own fails
+   * first, as the app has closed the connection), and the status never says up again.
+   */
+  @Test
+  void anUnpairAtAnyMomentAroundTheOpeningReachesTheOtherSide() throws Exception {
+    int tries = 60;
+    int toldIt = 0;
+    int refused = 0;
+    int neither = 0;
+    int upAfter = 0;
+    pairWithAStandInThatTakesNothing();
+    for (int i = 0; i < tries; i++) {
+      if (i > 0) {
+        modcron.paste(app.newPairingCode(URI.create("ws://localhost/modcron-bridge")).text());
+        awaitTrue(() -> app.status().isUp() && modcron.isUp());
+      }
+      int closedBefore = modcron.closeReasons().size();
+      long wait = i * 20_000L;
+      java.util.concurrent.CompletableFuture<Boolean> up = new java.util.concurrent.CompletableFuture<>();
+      wire.beforeAppReadsHello(() -> Thread.ofPlatform().start(() -> {
+        long start = System.nanoTime();
+        while (System.nanoTime() - start < wait) {
+          Thread.onSpinWait();
+        }
+        app.unpair();
+        up.complete(app.status().isUp());
+      }));
+      wire.cut();
+      boolean wasUp = up.get(10, java.util.concurrent.TimeUnit.SECONDS);
+      long end = System.nanoTime() + Duration.ofSeconds(3).toNanos();
+      boolean known = false;
+      while (!known && System.nanoTime() - end < 0) {
+        wasUp |= app.status().isUp();
+        known = !modcron.isPaired() || refusedSince(closedBefore);
+        Thread.sleep(2);
+      }
+      if (!modcron.isPaired()) {
+        toldIt++;
+      } else if (known) {
+        refused++;
+      } else {
+        neither++;
+      }
+      upAfter += wasUp ? 1 : 0;
+    }
+    String count = "of " + tries + ": told " + toldIt + ", refused at its next connect " + refused + ", neither "
+        + neither + "; status up after the unpair " + upAfter;
+    System.out.println("unpairing around the opening, " + count);
+    assertThat(neither).as(count).isZero();
+    assertThat(upAfter).as(count).isZero();
+  }
+
+  private boolean refusedSince(int closedBefore) {
+    List<String> reasons = List.copyOf(modcron.closeReasons());
+    return reasons.subList(closedBefore, reasons.size()).stream().anyMatch(r -> r.contains("not paired with"));
+  }
+
+  /**
+   * The app is unpaired, and the other side is too, or was refused in words when it connected again (at most 5 s): it
+   * may miss the bye when a send of its own fails first, as the app has closed the connection.
+   */
+  private void awaitUnpairedAndTheOtherSideKnows() throws InterruptedException {
+    long end = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+    while ((app.status().state() != BridgeStatus.State.UNPAIRED || (modcron.isPaired() && !refusedSince(0)))
+        && System.nanoTime() - end < 0) {
+      Thread.sleep(10);
+    }
+    assertThat(app.status().state()).as("the app").isEqualTo(BridgeStatus.State.UNPAIRED);
+    assertThat(!modcron.isPaired() || refusedSince(0))
+        .as("the other side knows; still connected: %s, closed so far: %s", modcron.isUp(), modcron.closeReasons())
+        .isTrue();
+  }
+
   @Test
   void aConnectionThatEndsBeforeListenersHearOfItStillEndsTheOneItReplaced() throws Exception {
     pairWithAStandInThatTakesNothing();

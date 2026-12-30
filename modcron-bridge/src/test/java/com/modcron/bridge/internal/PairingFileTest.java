@@ -5,10 +5,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.modcron.bridge.protocol.Frame.Hello;
 import com.modcron.bridge.protocol.Frame.Kind;
 import com.modcron.bridge.protocol.FrameCodec;
+import com.modcron.bridge.protocol.noise.X25519KeyPair;
+import com.modcron.bridge.protocol.pairing.PairingCode;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.Base64;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -30,7 +33,10 @@ class PairingFileTest {
     Path file = dir.resolve("pairing.json");
     PairingFile pairing = open(file);
 
-    pairing.paired(new byte[32], NAMELESS);
+    byte[] makersKey = X25519KeyPair.generate(new SecureRandom()).publicKey();
+    pairing.paste(PairingCode.make(null, makersKey, "modcron-1", Instant.now(), new SecureRandom()));
+
+    pairing.paired(makersKey, NAMELESS);
 
     assertThat(pairing.otherName()).isNull();
     JsonNode json = FrameCodec.mapper().readTree(Files.readString(file));
