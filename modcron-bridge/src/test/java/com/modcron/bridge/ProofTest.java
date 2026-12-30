@@ -784,7 +784,9 @@ class ProofTest {
     for (int i = 0; i < 1000; i++) {
       app.send(new Signup(i, padding));
     }
-    awaitTrue(() -> flows.signups.size() == 1000);
+    // the handler alone needs 2 s for them, and a loaded build machine several times that: the ceiling only ends a hang
+    awaitTrue(() -> flows.signups.size() == 1000, () -> flows.signups.size() + " of 1000 arrived",
+        Duration.ofSeconds(60));
     assertThat(app.highestInFlightBytes()).isGreaterThan(window / 2).isLessThanOrEqualTo(window);
     for (int i = 0; i < 1000; i++) {
       assertThat(flows.signups.get(i).get("seq").asInt()).isEqualTo(i);
