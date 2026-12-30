@@ -31,6 +31,8 @@ Every jar carries `META-INF/LICENSE` and `META-INF/NOTICE`.
 - The release head has passed the whole suite (`mvn -B clean verify`, all modules, nothing skipped).
 - The tests pass against the oldest supported versions too (Spring Boot 4.0.0, Jackson 3.0.0):
   `mvn clean test-compile` and then `mvn -Poldest-supported test`.
+- And against the newest Jackson line, on the classes built with the default version:
+  `mvn clean test-compile` and then `mvn -Dmaven.main.skip=true -Djackson.version=3.3.0 test`.
 - A dry run to a folder lists exactly the files above:
 
   ```
