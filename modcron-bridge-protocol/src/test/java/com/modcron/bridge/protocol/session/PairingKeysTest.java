@@ -32,6 +32,7 @@ import org.junit.jupiter.api.Test;
 /** A pairing's keys over a host's secrets, on their own and across sessions. */
 class PairingKeysTest {
   private static final Purpose OTHER = new Purpose("tsk1:", "test-keys", Purpose.Carries.BYTES,
+      Purpose.CodeTime.MAKER,
       new Purpose.Words("test code", "Test Keys code", "joined", "join again", "test protocol"));
   private static final Timing PATIENT = new Timing(Duration.ofSeconds(10), Duration.ofSeconds(30));
   private final SecureRandom random = new SecureRandom();
@@ -250,6 +251,112 @@ class PairingKeysTest {
     maker2.unpair();
     assertThat(written.values).containsOnlyKeys("spent-code", "unpaired");
     assertThat(written.values.get("unpaired")).isEqualTo(String.valueOf(clock.instant().toEpochMilli()));
+  }
+
+  /** The side it is pasted into has a clock that is days wrong, as a machine without one at its first start. */
+  @Test
+  void onlyTheMakersClockJudgesACodeWhenThePurposeSaysSo() throws Exception {
+    MovableClock wrong = new MovableClock();
+    for (Duration off : List.of(Duration.ofDays(9), Duration.ofDays(-9))) {
+      wrong.now = clock.now.plus(off);
+      PairingKeys b = new PairingKeys(OTHER, new Secrets(), null, clock, random, () -> "modcron-b");
+      PairingKeys a = new PairingKeys(OTHER, new Secrets(), b.make(null, "modcron-b").text(), wrong, random,
+          () -> "modcron-a");
+      assertThat(a.refusedPaste()).isEmpty();
+      Pair pair = connect(a, b, 1);
+      pair.atA().opened.get(10, TimeUnit.SECONDS);
+      pair.atB().opened.get(10, TimeUnit.SECONDS);
+      assertThat(a.isPaired() && b.isPaired()).isTrue();
+      pair.a().close("done");
+    }
+    // the maker's own clock still ends it
+    PairingKeys b = new PairingKeys(OTHER, new Secrets(), null, clock, random, () -> "modcron-b");
+    String late = b.make(null, "modcron-b").text();
+    clock.now = clock.now.plus(Duration.ofMinutes(11));
+    Pair refused = connect(new PairingKeys(OTHER, new Secrets(), late, wrong, random, () -> "modcron-a"), b, 1);
+    assertThat(refused.atA().closed.get(10, TimeUnit.SECONDS)).isEqualTo(
+        PairingWords.usedOrExpired(OTHER, "modcron-b"));
+    assertThat(b.isPaired()).isFalse();
+    // a bridge's code is judged where it is pasted too, as ever
+    wrong.now = clock.now.plus(Duration.ofDays(9));
+    PairingKeys bridge = new PairingKeys(Purpose.MESSAGES, new Secrets(), code(), wrong, random, () -> "beta");
+    assertThat(bridge.refusedPaste().orElseThrow()).startsWith("This pairing code expired at ");
+  }
+
+  /** Sends pass to the other until the given one, counted over both ends: that one and all after it are lost. */
+  private static final class Cut {
+    private final java.util.concurrent.atomic.AtomicInteger left;
+    private final MemoryLink[] links;
+
+    Cut(int after, MemoryLink[] links) {
+      this.left = new java.util.concurrent.atomic.AtomicInteger(after);
+      this.links = links;
+    }
+
+    Link end(int which) {
+      return new Link() {
+        @Override
+        public java.util.concurrent.CompletableFuture<Void> send(java.nio.ByteBuffer message) {
+          if (left.getAndDecrement() > 0) {
+            return links[which].send(message);
+          }
+          links[0].close("cut");
+          links[1].close("cut");
+          return java.util.concurrent.CompletableFuture.failedFuture(new java.io.IOException("cut"));
+        }
+
+        @Override
+        public void close(String reason) {
+          links[which].close(reason);
+        }
+      };
+    }
+  }
+
+  /**
+   * The first connection, with the code, is cut after each of its messages in turn, and both sides start again from
+   * what they kept: the next connection pairs them, with the same code and nothing done by hand.
+   */
+  @Test
+  void aFirstConnectionCutAtAnyStepIsHealedByTheNext() throws Exception {
+    int pairedByTheCut = 0;
+    for (boolean makerConnects : new boolean[] {false, true}) {
+      for (int after = 0; after <= 5; after++) {
+        String step = "cut after " + after + " messages, the maker connecting: " + makerConnects;
+        Secrets keptByMaker = new Secrets();
+        Secrets keptByPaster = new Secrets();
+        PairingKeys maker1 = new PairingKeys(OTHER, keptByMaker, null, clock, random, () -> "modcron-b");
+        String code = maker1.make(null, "modcron-b").text();
+        PairingKeys paster1 = new PairingKeys(OTHER, keptByPaster, code, clock, random, () -> "modcron-a");
+        MemoryLink[] links = MemoryLink.pair();
+        Cut cut = new Cut(after, links);
+        SessionTest.Recorder atConnecting = new SessionTest.Recorder();
+        SessionTest.Recorder atListening = new SessionTest.Recorder();
+        links[0].deliverTo(Session.listening(cut.end(1), makerConnects ? paster1 : maker1, atListening,
+            SessionTest.hello("listening", Kind.SERVER, 1), PATIENT, scheduler, random));
+        try {
+          links[1].deliverTo(Session.connecting(cut.end(0), makerConnects ? maker1 : paster1, atConnecting,
+              SessionTest.hello("connecting", Kind.SERVER, 1), PATIENT, scheduler, random));
+          atConnecting.closed.completeOnTimeout("still open", 2, TimeUnit.SECONDS).get(10, TimeUnit.SECONDS);
+        } catch (SessionClosed e) {
+          assertThat(after).as("only the very first message is sent as the session starts").isZero();
+        }
+        links[0].close("cut");
+        links[1].close("cut");
+        atListening.closed.get(10, TimeUnit.SECONDS);
+        pairedByTheCut += maker1.isPaired() != paster1.isPaired() ? 1 : 0;
+
+        PairingKeys maker2 = new PairingKeys(OTHER, keptByMaker, null, clock, random, () -> "modcron-b");
+        PairingKeys paster2 = new PairingKeys(OTHER, keptByPaster, code, clock, random, () -> "modcron-a");
+        Pair next = makerConnects ? connect(maker2, paster2, 1) : connect(paster2, maker2, 1);
+        next.atA().opened.get(10, TimeUnit.SECONDS);
+        next.atB().opened.get(10, TimeUnit.SECONDS);
+        assertThat(maker2.isPinned(paster2.ownKeys().publicKey())).as(step).isTrue();
+        assertThat(paster2.isPinned(maker2.ownKeys().publicKey())).as(step).isTrue();
+        next.a().close("done");
+      }
+    }
+    assertThat(pairedByTheCut).as("cuts that left one side paired and the other not").isPositive();
   }
 
   private record Pair(Session a, SessionTest.Recorder atA, Session b, SessionTest.Recorder atB) {}

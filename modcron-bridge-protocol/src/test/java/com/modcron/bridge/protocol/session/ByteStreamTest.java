@@ -36,6 +36,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 /** A session whose purpose carries bytes: one stream each way, held back by its reader and not ended by it. */
 class ByteStreamTest {
   private static final Purpose BYTES = new Purpose("tsb1:", "test-bytes", Purpose.Carries.BYTES,
+      Purpose.CodeTime.MAKER,
       new Purpose.Words("test code", "Test Bytes code", "joined", "join again", "test protocol"));
   private static final SecureRandom RANDOM = new SecureRandom();
   private static final Timing PATIENT = new Timing(Duration.ofSeconds(10), Duration.ofSeconds(30));
@@ -50,7 +51,7 @@ class ByteStreamTest {
   }
 
   /** Two sides that hold each other's keys. */
-  private record Keys(X25519KeyPair ownKeys, X25519KeyPair other, Purpose purpose) implements Pairing {
+  record Keys(X25519KeyPair ownKeys, X25519KeyPair other, Purpose purpose) implements Pairing {
     @Override
     public Verdict check(byte[] otherStaticKey) {
       return MessageDigest.isEqual(other.publicKey(), otherStaticKey) ? new Verdict.Pinned()

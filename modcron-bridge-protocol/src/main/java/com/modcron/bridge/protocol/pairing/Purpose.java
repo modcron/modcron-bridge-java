@@ -13,11 +13,13 @@ import java.util.Objects;
  * @param codePrefix how a code begins, such as {@code mcb1:}: lower-case letters and digits, then a colon
  * @param prologue the Noise prologue, in ASCII
  * @param carries what an open session carries
+ * @param codeTime who judges whether a code has expired
  * @param words the words of its refusals
  */
-public record Purpose(String codePrefix, String prologue, Carries carries, Words words) {
+public record Purpose(String codePrefix, String prologue, Carries carries, CodeTime codeTime, Words words) {
   /** A bridge: messages between a server and an app, or between two servers. */
   public static final Purpose MESSAGES = new Purpose("mcb1:", "modcron-bridge", Carries.MESSAGES,
+      CodeTime.BOTH_SIDES,
       new Words("pairing code", "Modcron Bridge pairing code", "paired", "pair again", "bridge protocol"));
 
   /** What an open session carries. */
@@ -26,6 +28,14 @@ public record Purpose(String codePrefix, String prologue, Carries carries, Words
     MESSAGES,
     /** Plain bytes, one stream each way. */
     BYTES
+  }
+
+  /** Who judges whether a code has expired. The side that made it always does, by its own clock. */
+  public enum CodeTime {
+    /** The side it is pasted into too, before it connects: it can say so at once. Its clock must be about right. */
+    BOTH_SIDES,
+    /** Only the side that made it: a side whose clock is wrong can paste a good code. */
+    MAKER
   }
 
   /**
@@ -63,6 +73,7 @@ public record Purpose(String codePrefix, String prologue, Carries carries, Words
    * @param codePrefix how a code begins
    * @param prologue the Noise prologue
    * @param carries what an open session carries
+   * @param codeTime who judges whether a code has expired
    * @param words the words of its refusals
    */
   public Purpose {
@@ -73,6 +84,7 @@ public record Purpose(String codePrefix, String prologue, Carries carries, Words
       throw new IllegalArgumentException("a prologue is 1 to 64 ASCII characters without spaces");
     }
     Objects.requireNonNull(carries, "carries");
+    Objects.requireNonNull(codeTime, "codeTime");
     Objects.requireNonNull(words, "words");
   }
 

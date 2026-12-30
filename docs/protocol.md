@@ -89,6 +89,9 @@ bytes](#sessions-that-carry-bytes). Two purposes refuse each other:
 - **A connection** to a side of another purpose fails in the handshake: the prologues differ, so the connecting side
   cannot decrypt the second handshake message. It closes, and no `bye` can be sent.
 
+**A code's time** is judged by the side that made it, by its own clock. In a bridge the side it is pasted into judges it
+too. A purpose may leave it to the maker alone, so that a side whose clock is wrong can still paste a good code.
+
 **Ended while the other side was away.** In a purpose of its own a host may keep the keys of a pairing that it has
 ended, only to answer. It then refuses the pinned key's next connection with a `bye` that has `unpaired` and its words,
 in place of its `hello`: the handshake has proved both keys, so the receiver can believe it. Any other key is refused

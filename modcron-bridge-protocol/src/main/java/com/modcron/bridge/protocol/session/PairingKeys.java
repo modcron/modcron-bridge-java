@@ -63,7 +63,8 @@ public final class PairingKeys implements Pairing {
   private String cachedFrom;
 
   /**
-   * Makes one over a host's secrets. A new pasted code ends the earlier pairing, unless it has already expired.
+   * Makes one over a host's secrets. A new pasted code ends the earlier pairing, unless it has already expired
+   * and this side judges that.
    *
    * @param purpose what the pairing is for
    * @param secrets this pairing's own secrets
@@ -115,7 +116,7 @@ public final class PairingKeys implements Pairing {
       if (mark.equals(secrets.get(PASTED).orElse(null))) {
         return; // the code taken before: however old, it changes nothing
       }
-      if (this.pasted.isExpired(clock.instant())) {
+      if (purpose.codeTime() == Purpose.CodeTime.BOTH_SIDES && this.pasted.isExpired(clock.instant())) {
         // known here, from the code's own time: it cannot pair, so it does not end a pairing
         expired = true;
       } else {
@@ -142,7 +143,8 @@ public final class PairingKeys implements Pairing {
 
   /**
    * {@return why the pasted code cannot pair, known without asking the other side: it is a new code
-   * and it has expired; empty otherwise (only the maker knows whether a code was used)}
+   * and it has expired; empty otherwise (only the maker knows whether a code was used), and always when only the maker
+   * judges a code's time ({@link Purpose.CodeTime#MAKER})}
    */
   public Optional<String> refusedPaste() {
     if (!expired) {

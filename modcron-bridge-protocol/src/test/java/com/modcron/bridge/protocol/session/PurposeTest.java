@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 /** Two purposes refuse each other: a code in words, a connection in the handshake. */
 class PurposeTest {
   static final Purpose OTHER = new Purpose("tst1:", "test-purpose", Purpose.Carries.MESSAGES,
+      Purpose.CodeTime.BOTH_SIDES,
       new Purpose.Words("test code", "Test Purpose code", "joined", "join again", "test protocol"));
   private static final SecureRandom RANDOM = new SecureRandom();
   private static final Timing PATIENT = new Timing(Duration.ofSeconds(10), Duration.ofSeconds(30));
