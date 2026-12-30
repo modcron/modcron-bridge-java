@@ -4,14 +4,22 @@ import static com.modcron.bridge.BridgeTest.awaitTrue;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.modcron.bridge.protocol.noise.X25519KeyPair;
+import com.modcron.bridge.protocol.pairing.PairingCode;
 import com.modcron.bridge.protocol.session.Timing;
 import com.modcron.bridge.standin.MemoryWire;
 import com.modcron.bridge.standin.StandInModcron;
 import java.net.URI;
 import java.nio.file.Path;
+import java.security.SecureRandom;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -152,6 +160,134 @@ class UnpairingTest {
     assertThat(told).as("what the listener was told").containsExactly("up", "down");
   }
 
+  /** Another code pasted while the first one is pairing: the maker of the first is not the one to pair with any more. */
+  @Test
+  void aSecondCodePastedWhileTheFirstIsPairingIsNotPairedWithTheFirstMaker() throws Exception {
+    app = Bridge.builder().name("test-app").dataDir(dir.resolve("app")).events(Signup.class).build();
+    modcron = standIn("modcron");
+    app.pairWith(modcron.makeCode().text());
+    SecureRandom random = new SecureRandom();
+    String second = PairingCode.make(null, X25519KeyPair.generate(random).publicKey(), "modcron-2", Instant.now(),
+        random).text();
+    AtomicReference<Thread> reader = new AtomicReference<>();
+    wire.beforeAppReadsHello(() -> {
+      reader.set(Thread.currentThread());
+      app.pairWith(second);
+    });
+    modcron.start();
+    awaitTrue(() -> wire.heldConnectionClosedByApp() != null || app.status().isUp());
+    assertThat(app.status().state()).isEqualTo(BridgeStatus.State.PAIRING);
+    assertThat(wire.heldConnectionClosedByApp())
+        .isEqualTo("the pairing this connection was made with has ended here");
+    awaitEnd(reader.get());
+    assertThat(app.status().state()).isEqualTo(BridgeStatus.State.PAIRING);
+  }
+
+  /**
+   * The app has paired with another Modcron, and is connected to it, by the time a connection made with its earlier
+   * pairing opens: that one is closed in words, and the present one stays, without a down.
+   */
+  @Test
+  void aConnectionOfAnEarlierPairingThatOpensLateLeavesThePresentOneAlone() throws Exception {
+    pairWithAStandInThatTakesNothing();
+    CountDownLatch pairedAgain = new CountDownLatch(1);
+    AtomicReference<Thread> reader = new AtomicReference<>();
+    MemoryWire earlierWire = wire;
+    earlierWire.beforeAppReadsHello(() -> {
+      reader.set(Thread.currentThread());
+      awaitLatch(pairedAgain);
+    });
+    earlierWire.cut();
+    awaitTrue(() -> reader.get() != null);
+    String code = app.newPairingCode(URI.create("ws://localhost/modcron-bridge")).text();
+    try (StandInModcron present = new StandInModcron(StandInModcron.Settings.of("modcron-2",
+        dir.resolve("modcron-2")), new MemoryWire(() -> app, 20))) {
+      present.paste(code);
+      present.start();
+      awaitTrue(() -> told.size() >= 3);
+      Instant since = app.status().since();
+      pairedAgain.countDown();
+      awaitTrue(() -> earlierWire.heldConnectionClosedByApp() != null);
+      assertThat(earlierWire.heldConnectionClosedByApp())
+          .isEqualTo("the pairing this connection was made with has ended here");
+      // the app has done all it does about that close
+      awaitEnd(reader.get());
+      assertThat(told).as("what the listener was told").containsExactly("up", "down", "up");
+      assertThat(app.status().isUp()).isTrue();
+      assertThat(app.status().since()).as("up since").isEqualTo(since);
+      assertThat(app.status().otherSide().name()).isEqualTo("modcron-2");
+      assertThat(present.closeReasons()).as("closes of the present connection").isEmpty();
+    }
+  }
+
+  /**
+   * The unpair finds an older, dead connection and is saying its bye on it when the next connection opens, with the
+   * keys still there: that one is told and closed too.
+   */
+  @Test
+  void anUnpairStillClosingAnOlderConnectionAlsoClosesTheOneThatOpenedMeanwhile() throws Exception {
+    pairWithAStandInThatTakesNothing();
+    // never done: the bye on the dead connection takes as long as the app allows it, about a second
+    wire.holdAppDeadSendsUntil(() -> false);
+    AtomicReference<Thread> unpairing = new AtomicReference<>();
+    wire.beforeAppReadsHello(() -> {
+      unpairing.set(Thread.ofPlatform().start(app::unpair));
+      awaitCondition(wire::appDeadSendHeld);
+    });
+    wire.halfCut(false, 20);
+    awaitTrue(() -> unpairing.get() != null);
+    awaitEnd(unpairing.get());
+    awaitUnpairedAndTheOtherSideKnows();
+    assertThat(wire.heldConnectionClosedByApp())
+        .isEqualTo("unpaired by test-app: make a new pairing code to pair again");
+    // whether listeners heard of the newer connection depends on timing; each up has its down
+    awaitTrue(() -> told.size() % 2 == 0);
+    assertThat(told.getLast()).as("told last, of %s", told).isEqualTo("down");
+  }
+
+  /**
+   * The app stops while a newer connection has replaced the open one and listeners have not been told: the one down they
+   * hear is the stop, not the replacement.
+   */
+  @Test
+  void anAppThatStopsBeforeAReplacementIsToldSaysThatItIsStopping() throws Exception {
+    pairWithAStandInThatTakesNothing();
+    java.util.concurrent.atomic.AtomicBoolean closing = new java.util.concurrent.atomic.AtomicBoolean();
+    wire.holdAppOpeningUntil(closing::get);
+    wire.halfCut(false, 20);
+    awaitTrue(() -> wire.appOpeningHeld());
+    // the close is held before listeners are told of it, and the opening goes on: a wrong down shows at once, and none
+    // is given half a second to show
+    java.util.concurrent.atomic.AtomicLong from = new java.util.concurrent.atomic.AtomicLong();
+    wire.holdAppCloseUntil(() -> {
+      if (closing.compareAndSet(false, true)) {
+        from.set(System.nanoTime());
+      }
+      return !downs.isEmpty() || System.nanoTime() - from.get() > Duration.ofMillis(500).toNanos();
+    });
+    app.close();
+    awaitADown();
+    assertThat(told).as("what the listener was told").containsExactly("up", "down");
+    assertThat(downs.getFirst().reason()).isEqualTo("the app is stopping");
+  }
+
+  private static void awaitEnd(Thread thread) throws InterruptedException {
+    thread.join(Duration.ofSeconds(10));
+    assertThat(thread.isAlive()).as("%s still runs", thread).isFalse();
+  }
+
+  private static void awaitLatch(CountDownLatch latch) {
+    awaitCondition(() -> latch.getCount() == 0);
+  }
+
+  /** For a hook on the app's reading thread: waits at most 10 s, and leaves it to the test to see what came of it. */
+  private static void awaitCondition(BooleanSupplier condition) {
+    long end = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+    while (!condition.getAsBoolean() && System.nanoTime() - end < 0) {
+      LockSupport.parkNanos(2_000_000);
+    }
+  }
+
   /**
    * Unpairs on another thread from just before a connection opens to about a millisecond after. Each time the other
    * side unpairs too, or is refused in words when it connects again (it may miss the bye when a send of its own fails
@@ -269,7 +405,9 @@ class UnpairingTest {
   /** Guards against a second up with no down between: an app that counts ups and downs would never get back to zero. */
   @Test
   void aNewerConnectionThatReplacesAnOpenOneIsToldAsDownAndThenUp() throws Exception {
-    pairWithAStandInThatTakesNothing();
+    // only so that the wire notes with which words the app closes this first connection
+    startPairing(() -> wire.beforeAppReadsHello(() -> {}));
+    awaitTrue(() -> told.contains("up"));
     // only the stand-in notices that the connection is dead, so its next one finds the app still up
     wire.halfCut(false, 20);
     awaitTrue(() -> told.size() >= 2);
@@ -278,6 +416,8 @@ class UnpairingTest {
     assertThat(downs.getFirst().state()).isEqualTo(BridgeStatus.State.DOWN);
     assertThat(downs.getFirst().reason()).isEqualTo("replaced by a newer connection");
     awaitTrue(() -> told.size() >= 3);
+    assertThat(wire.heldConnectionClosedByApp()).as("said to the other side on the older connection")
+        .isEqualTo("replaced by a newer connection");
     assertThat(app.status().isUp()).isTrue();
     assertThat(app.status().reason()).isNull();
     app.unpair();
