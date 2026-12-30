@@ -1,6 +1,6 @@
 # Modcron Bridge for Java
 
-**Released: 0.3.2, a beta.** New here, or an AI agent joining an app to Modcron? Start with
+**Released: 0.3.3, a beta.** New here, or an AI agent joining an app to Modcron? Start with
 [HOWTO-AGENTS.md](HOWTO-AGENTS.md): a step-by-step guide from nothing to a working bridge.
 
 How far it has been tried:
@@ -35,7 +35,7 @@ Jackson 3 (`tools.jackson`) and Spring Boot 4's modules, which 3.x doesn't have.
 <dependency>
   <groupId>com.modcron</groupId>
   <artifactId>modcron-bridge-spring-boot-starter</artifactId>
-  <version>0.3.2</version>
+  <version>0.3.3</version>
 </dependency>
 ```
 
@@ -178,6 +178,20 @@ protocol module):
 
 ## Changes
 
+- **0.3.3:** fixes, mainly around sending files, unpairing and a connection being replaced.
+  - Deleting a call's file once the call is sent no longer closes the connection, even if the call has timed out while
+    the file is still going. Do not change the file while it is sent. A file that is cut short or cannot be read midway
+    still closes the connection; the words now name the attachment.
+  - In a Spring Boot app on Tomcat, unpairing or closing no longer waits for the web server's write timeout when the
+    other side has stopped reading. Not run on Jetty.
+  - Files that came with a call which its caller gives up while it waits its turn are now deleted at once. Before, they
+    stayed on disk until the next start.
+  - When a newer connection replaces one that is still open, listeners now hear `down` ("replaced by a newer
+    connection") and then `up`, and `Bridge.status()` says `DOWN` while they hear that `down`. Before, they heard `up`
+    twice.
+  - An unpair while a connection is opening now reaches the other side. Before, the other side could stay connected and
+    paired, and an app that had pasted the code could be paired again and say `UP`.
+  - Built with Spring Boot 4.2.1 and Jackson 3.1.9.
 - **0.3.2:** fixes, mainly around refusing, unpairing and closing.
   - A message refused or too large while its attachments are still being sent is given up once, and the connection
     stays. Before, it could be given up a second time in misleading words, and the connection closed. The rest of its
@@ -188,8 +202,8 @@ protocol module):
   - An unpair that cannot tell the other side now tells listeners `down` with the state `UNPAIRED`.
   - Closing and unpairing wait at most 1 second for other sends and 1 second for the goodbye, not up to 45 seconds, on
     a connection that accepts nothing more; the log says when the goodbye is left out. A slow connection gets no more
-    time either. The check for a silent other side no longer waits for its own ping. In a Spring Boot app, the web
-    server's own write timeout decides how long a close can wait.
+    time either. The check for a silent other side no longer waits for its own ping. In a Spring Boot app with Modcron
+    Bridge for Java 0.3.2, the web server's own write timeout decides how long a close can wait (see 0.3.3 for Tomcat).
   - The README now says how many messages a second one name takes.
 - **0.3.1:** after a connection that has gone silent, the protocol module's own WebSocket dialler connects again at
   once. Since 0.2.4 it waited up to 2 seconds for the other side's close, which a silent connection never sends. The
