@@ -78,7 +78,7 @@ class ClosingTest {
 
   private record Sides(Session app, Session server, List<MemoryLink> links) {}
 
-  private Sides open(MemoryPairing app, Told appTold, Duration eachSendOfTheApp, MemoryPairing server,
+  private Sides open(Pairing app, Told appTold, Duration eachSendOfTheApp, Pairing server,
       Told serverTold) {
     MemoryLink[] links = MemoryLink.pair();
     Link appLink = eachSendOfTheApp.isZero() ? links[1] : new SlowLink(links[1], scheduler, eachSendOfTheApp);
@@ -215,6 +215,11 @@ class ClosingTest {
     assertThat(sides.server().otherSideSaidBye()).isFalse();
   }
 
+  /** The same pairing, for sessions that carry bytes. */
+  private static Pairing bytes(MemoryPairing pairing) {
+    return new PurposeTest.Of(ByteStreamTest.BYTES, pairing);
+  }
+
   /** Closed on another thread while the listener is still being told that the session opened. */
   @Test
   void aListenerHearsThatItClosedOnlyAfterItHasHeardThatItOpened() throws Exception {
@@ -237,11 +242,46 @@ class ClosingTest {
         super.opened(session, other);
       }
     };
-    Sides sides = open(app, appTold, Duration.ZERO, server, new Told());
+    Sides sides = open(bytes(app), appTold, Duration.ZERO, bytes(server), new Told());
     assertThat(appTold.closed.get(20, TimeUnit.SECONDS)).isEqualTo("stopping");
     assertThat(closeReturned.await(0, TimeUnit.SECONDS)).as("the close did not wait for the listener").isTrue();
     assertThat(appTold.heard).containsExactly("opened", "closed");
     assertThat(sides.app().isClosed()).isTrue();
+  }
+
+  /** A side of a bridge is told at once, also while it is still busy with the opening: it is made for that. */
+  @Test
+  void aBridgesListenerHearsOfTheClosingWhileItIsToldOfTheOpening() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    List<Boolean> closedMeanwhile = new CopyOnWriteArrayList<>();
+    Told appTold = new Told() {
+      @Override
+      public void opened(Session session, Hello other) {
+        super.opened(session, other);
+        Thread.ofPlatform().start(() -> session.close("stopping"));
+        try {
+          closed.get(10, TimeUnit.SECONDS);
+          closedMeanwhile.add(true);
+        } catch (Exception e) {
+          closedMeanwhile.add(false);
+        }
+      }
+    };
+    open(app, appTold, Duration.ZERO, server, new Told());
+    assertThat(appTold.closed.get(20, TimeUnit.SECONDS)).isEqualTo("stopping");
+    awaitSize(closedMeanwhile, 1);
+    assertThat(closedMeanwhile).containsExactly(true);
+    assertThat(appTold.heard).containsExactly("opened", "closed");
+  }
+
+  private static void awaitSize(List<?> list, int size) throws InterruptedException {
+    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    while (list.size() < size && System.nanoTime() < end) {
+      Thread.sleep(5);
+    }
+    assertThat(list).hasSize(size);
   }
 
   /** As a side does that finds, when told of a new session, that it does not want it. */
@@ -260,7 +300,7 @@ class ClosingTest {
       }
     };
     Told serverTold = new Told();
-    open(app, appTold, Duration.ZERO, server, serverTold);
+    open(bytes(app), appTold, Duration.ZERO, bytes(server), serverTold);
     assertThat(serverTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("not wanted");
     assertThat(appTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("not wanted");
     assertThat(closedWithinTheCall).containsExactly(true);

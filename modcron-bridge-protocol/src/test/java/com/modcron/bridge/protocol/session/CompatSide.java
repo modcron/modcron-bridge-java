@@ -192,6 +192,15 @@ public final class CompatSide implements AutoCloseable {
   }
 
   /**
+   * Says that this side takes a name.
+   *
+   * @param name the name
+   */
+  public void offer(String name) {
+    connection.session.send(new Frame.Offers(List.of(new Frame.Take(name, "", false, null)), List.of()));
+  }
+
+  /**
    * Sends a message without attachments.
    *
    * @param to the name it is for

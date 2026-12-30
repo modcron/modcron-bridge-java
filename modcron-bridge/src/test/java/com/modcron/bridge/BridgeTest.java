@@ -100,6 +100,28 @@ class BridgeTest {
     assertThat(closes).containsExactly("the app is stopping");
   }
 
+  /** A connection can end just as it opens, and its end be told first: it must not be taken for the one in use. */
+  @Test
+  void aConnectionWhoseEndWasToldBeforeItsOpeningIsNotTheOneInUse() throws Exception {
+    app = Bridge.builder().name("investor-site").dataDir(dir.resolve("app")).build();
+    modcron = new StandInModcron(StandInModcron.Settings.of("modcron-1", dir.resolve("modcron")),
+        new MemoryWire(() -> app, 50));
+    modcron.paste(app.newPairingCode(URI.create("ws://localhost/modcron-bridge")).text());
+    modcron.start();
+    awaitTrue(() -> app.status().isUp());
+    java.lang.reflect.Field current = Bridge.class.getDeclaredField("current");
+    current.setAccessible(true);
+    Session ended = (Session) current.get(app);
+    modcron.close();
+    awaitTrue(ended::isClosed);
+    awaitTrue(() -> !app.status().isUp());
+    java.lang.reflect.Field listener = Bridge.class.getDeclaredField("sessionListener");
+    listener.setAccessible(true);
+    ((com.modcron.bridge.protocol.session.SessionListener) listener.get(app)).opened(ended, ended.otherHello());
+    assertThat(current.get(app)).isNull();
+    assertThat(app.status().isUp()).isFalse();
+  }
+
   @Test
   void eventsCallsAndHandlersCrossBothWays() throws Exception {
     Invites invites = new Invites();

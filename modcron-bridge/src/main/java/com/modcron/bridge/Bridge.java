@@ -684,12 +684,15 @@ public final class Bridge implements AutoCloseable {
       Session previous;
       boolean afterClose;
       boolean pairingEnded;
+      boolean endedAlready;
       synchronized (stateLock) {
         afterClose = closed;
         // its key was checked at the handshake: the app may have unpaired, or made or pasted a code, since
         pairingEnded = !pairing.isPinned(session.otherStaticKey());
         previous = current;
-        if (!afterClose && !pairingEnded) {
+        // ended just as it opened: its closing may have been told already, and it must not take the place of another
+        endedAlready = session.isClosed();
+        if (!afterClose && !pairingEnded && !endedAlready) {
           current = session;
           if (toldUp == null) {
             // still down as the status says it, until the listeners are told
@@ -710,6 +713,9 @@ public final class Bridge implements AutoCloseable {
         } else {
           session.close(PAIRING_ENDED);
         }
+        return;
+      }
+      if (endedAlready) {
         return;
       }
       if (previous != null && previous != session) {

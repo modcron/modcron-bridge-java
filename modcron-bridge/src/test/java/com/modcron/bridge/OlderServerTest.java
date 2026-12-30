@@ -125,6 +125,8 @@ class OlderServerTest {
       assertThat(call(server, "awaitOpened")).isEqualTo("investor-site");
       BridgeTest.awaitTrue(() -> app.status().isUp());
 
+      // an app holds an event until the other side says that it takes the name
+      call(server, "offer", "signup");
       app.send(new Signup("from the app"));
       call(server, "sendPlain", "note", "from the server");
       BridgeTest.awaitTrue(() -> notes.taken.equals(List.of("from the server")));

@@ -40,7 +40,7 @@ class PurposeTest {
   }
 
   /** A pairing of another purpose, otherwise as any. */
-  private record Of(Purpose purpose, Pairing to) implements Pairing {
+  record Of(Purpose purpose, Pairing to) implements Pairing {
     @Override
     public X25519KeyPair ownKeys() {
       return to.ownKeys();

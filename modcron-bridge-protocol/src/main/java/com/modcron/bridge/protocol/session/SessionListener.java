@@ -135,8 +135,9 @@ public interface SessionListener {
   }
 
   /**
-   * The session is over. Called once, whether it opened or not, and not before {@link #opened} has returned when it
-   * did (unless {@code opened} itself closed the session).
+   * The session is over. Called once, whether it opened or not. In a session that carries messages it can come on
+   * another thread while {@link #opened} is under way. In one that carries bytes it comes only after {@code opened} has
+   * returned (unless {@code opened} itself closed the session).
    *
    * @param session the session
    * @param reason why, in words: the other side's {@code bye} reason when it sent one

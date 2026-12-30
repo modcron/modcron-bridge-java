@@ -450,7 +450,11 @@ class PairingKeysTest {
     PairingKeys a = keys(new Secrets(), b.make(null, "modcron-b").text());
     Pair first = connect(a, b, 1);
     first.atA().opened.get(10, TimeUnit.SECONDS);
-    first.a().close("away");
+    // the pinned side says goodbye, and not that it is over
+    first.b().close("stopping");
+    assertThat(first.atA().closed.get(10, TimeUnit.SECONDS)).isEqualTo("stopping");
+    assertThat(first.a().otherSideSaidBye()).isTrue();
+    assertThat(first.a().unpairedByPinnedKey()).isFalse();
     first.atB().closed.get(10, TimeUnit.SECONDS);
     Pair newer = connect(a, b, 2);
     assertThat(newer.atA().closed.get(10, TimeUnit.SECONDS)).contains("update modcron-a");

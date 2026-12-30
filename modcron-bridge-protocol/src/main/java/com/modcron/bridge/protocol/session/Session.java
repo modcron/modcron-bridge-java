@@ -104,7 +104,11 @@ public final class Session {
   private volatile boolean hasOpened;
   /** Set once this side has begun to close, with why: from then on nothing new is sent but the {@code bye}. */
   private volatile String closing;
-  /** The thread that tells the listener that the session opened, while it does (under {@code stateLock}). */
+  /**
+   * In a session that carries bytes, the thread that tells the listener that the session opened, while it does (under
+   * {@code stateLock}). One that carries messages tells its closing at once, also meanwhile: its sides are made for
+   * that.
+   */
   private Thread tellingOpened;
   /** Whether the session closed while the listener was told that it opened (under {@code stateLock}). */
   private boolean closedMeanwhile;
@@ -729,7 +733,7 @@ public final class Session {
       }
       state = State.OPEN;
       hasOpened = true;
-      tellingOpened = Thread.currentThread();
+      tellingOpened = carriesBytes ? Thread.currentThread() : null;
     }
     try {
       listener.opened(this, hello);

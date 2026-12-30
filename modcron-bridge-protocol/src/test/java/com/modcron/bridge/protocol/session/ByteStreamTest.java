@@ -35,7 +35,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 /** A session whose purpose carries bytes: one stream each way, held back by its reader and not ended by it. */
 class ByteStreamTest {
-  private static final Purpose BYTES = new Purpose("tsb1:", "test-bytes", Purpose.Carries.BYTES,
+  static final Purpose BYTES = new Purpose("tsb1:", "test-bytes", Purpose.Carries.BYTES,
       Purpose.CodeTime.MAKER,
       new Purpose.Words("test code", "Test Bytes code", "joined", "join again", "test protocol"));
   private static final SecureRandom RANDOM = new SecureRandom();
