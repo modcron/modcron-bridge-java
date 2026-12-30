@@ -73,7 +73,7 @@ public interface SessionListener {
       }
     });
     if (!started) {
-      session.close("this side has no thread to answer with");
+      session.close("this side cannot answer now: it has no free thread");
     }
   }
 

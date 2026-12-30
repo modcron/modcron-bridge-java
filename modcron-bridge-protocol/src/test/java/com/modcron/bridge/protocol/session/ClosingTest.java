@@ -127,6 +127,76 @@ class ClosingTest {
     assertThat(sender.get(10, TimeUnit.SECONDS)).as("why the sender stopped").isEqualTo("unpaired by investor-site");
   }
 
+  /** One send is under way and another waits behind it when this side closes: after the first comes only the goodbye. */
+  @Test
+  void aSendThatWaitsAsThisSideClosesDoesNotGoBeforeTheGoodbye() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    java.util.concurrent.atomic.AtomicReference<CompletableFuture<Void>> held =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    CountDownLatch underWay = new CountDownLatch(1);
+    java.util.concurrent.atomic.AtomicInteger sends = new java.util.concurrent.atomic.AtomicInteger();
+    MemoryLink[] links = MemoryLink.pair();
+    Told appTold = new Told();
+    Session listening = Session.listening(new Link() {
+      @Override
+      public CompletableFuture<Void> send(ByteBuffer message) {
+        sends.incrementAndGet();
+        CompletableFuture<Void> hold = held.getAndSet(null);
+        CompletableFuture<Void> sent = links[1].send(message);
+        if (hold == null) {
+          return sent;
+        }
+        underWay.countDown();
+        return hold;
+      }
+
+      @Override
+      public void close(String reason) {
+        links[1].close(reason);
+      }
+    }, app, appTold, SessionTest.hello("investor-site", Kind.APP, 1), PATIENT, scheduler, RANDOM);
+    links[0].deliverTo(listening);
+    Told serverTold = new Told();
+    links[1].deliverTo(Session.connecting(links[0], server, serverTold,
+        SessionTest.hello("modcron-1", Kind.SERVER, 1), PATIENT, scheduler, RANDOM));
+    appTold.opened.get(10, TimeUnit.SECONDS);
+    serverTold.opened.get(10, TimeUnit.SECONDS);
+
+    CompletableFuture<Void> first = new CompletableFuture<>();
+    held.set(first);
+    Thread sending = Thread.ofPlatform().daemon().start(() -> listening.send(new Frame.Withdraw(UUID.randomUUID())));
+    assertThat(underWay.await(10, TimeUnit.SECONDS)).isTrue();
+    CompletableFuture<String> second = new CompletableFuture<>();
+    Thread waiting = Thread.ofPlatform().daemon().start(() -> {
+      try {
+        listening.send(new Frame.Withdraw(UUID.randomUUID()));
+        second.complete("sent");
+      } catch (SessionClosed e) {
+        second.complete(e.getMessage());
+      }
+    });
+    awaitState(waiting, Thread.State.WAITING);
+    int before = sends.get();
+    Thread closing = Thread.ofPlatform().daemon().start(() -> listening.close("the app is stopping"));
+    awaitState(closing, Thread.State.TIMED_WAITING);
+    first.complete(null);
+
+    assertThat(second.get(10, TimeUnit.SECONDS)).isEqualTo("the app is stopping");
+    assertThat(serverTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("the app is stopping");
+    assertThat(sends.get() - before).as("messages after the close began: the goodbye").isEqualTo(1);
+    sending.join(10_000);
+  }
+
+  private static void awaitState(Thread thread, Thread.State state) throws InterruptedException {
+    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (thread.getState() != state && System.nanoTime() < end) {
+      Thread.sleep(1);
+    }
+    assertThat(thread.getState()).isEqualTo(state);
+  }
+
   /** The other side closes as soon as it has the goodbye, before this side has: this side's own reason is told. */
   @Test
   void theReasonOfTheSideThatClosesIsToldAlsoWhenTheOtherSideIsQuickerToClose() throws Exception {
