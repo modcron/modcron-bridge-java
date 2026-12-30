@@ -263,8 +263,10 @@ class SessionTest {
     MemoryPairing app = new MemoryPairing("investor-site");
     MemoryPairing server = new MemoryPairing("modcron-1");
     server.paste(app.make(null));
-    connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1))
-        .listeningSide().opened.get(5, TimeUnit.SECONDS);
+    Pair first = connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
+    first.listeningSide().opened.get(5, TimeUnit.SECONDS);
+    // it opens last: until then it still holds its pairing code, and would be told that the code was already used
+    first.connectingSide().opened.get(5, TimeUnit.SECONDS);
     app.unpair();
     Pair pair = connect(server, hello("modcron-1", Kind.SERVER, 1), app, hello("investor-site", Kind.APP, 1));
     assertThat(pair.connectingSide().closed.get(5, TimeUnit.SECONDS))
