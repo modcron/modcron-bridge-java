@@ -24,12 +24,34 @@ import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 class SessionTest {
   private static final SecureRandom RANDOM = new SecureRandom();
   private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2);
   private final Timing timing = new Timing(Duration.ofMillis(200), Duration.ofMillis(800));
+
+  /**
+   * The first handshake of a Java process loads the cryptography, which on a busy machine takes longer than the 800 ms
+   * the tests give a handshake: it is done here once, with time enough, and not in whichever test runs first.
+   */
+  @BeforeAll
+  static void loadTheCryptography() throws Exception {
+    SessionTest warmUp = new SessionTest();
+    try {
+      MemoryPairing app = new MemoryPairing("investor-site");
+      MemoryPairing server = new MemoryPairing("modcron-1");
+      server.paste(app.make(null));
+      Pair pair = warmUp.connect(server, hello("modcron-1", Kind.SERVER, 1), app,
+          hello("investor-site", Kind.APP, 1), new Timing(Duration.ofSeconds(20), Duration.ofSeconds(60)));
+      pair.listeningSide().opened.get(60, TimeUnit.SECONDS);
+      pair.connectingSide().opened.get(60, TimeUnit.SECONDS);
+      pair.connecting().close("done");
+    } finally {
+      warmUp.stop();
+    }
+  }
 
   @AfterEach
   void stop() {
