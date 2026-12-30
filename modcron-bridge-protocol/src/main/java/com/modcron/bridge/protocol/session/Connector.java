@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -19,7 +20,8 @@ import java.util.function.Function;
  * The connecting side's dialler loop: opens a connection to the listening side through a {@link Dialler} (the JDK's own
  * client unless told otherwise), starts a session on it, and when it closes connects again with backoff (1 s, doubling
  * to at most 60 s, ±20 % jitter; back to 1 s once a session has opened). An opening that gets no answer is given up
- * after {@link #OPEN_TIMEOUT} and tried again, and {@link #close()} never waits on one.
+ * after {@link #OPEN_TIMEOUT} and tried again, and {@link #close()} never waits on one. It goes on until it is closed:
+ * whatever fails, and also when a dialler does not report that a connection ended whose session is over.
  */
 public final class Connector implements AutoCloseable {
   /** The first wait before connecting again. */
@@ -35,12 +37,14 @@ public final class Connector implements AutoCloseable {
   private final Dialler dialler;
   private final Function<Link, Session> sessions;
   private final ScheduledExecutorService scheduler;
+  private final Executor executor;
   private final Random jitter;
   private final Duration firstBackoff;
   private final Duration maxBackoff;
   private final Duration openTimeout;
   private final Object lock = new Object();
   private Duration backoff;
+  private long lastTryNanos;
   private boolean stopped;
   private ScheduledFuture<?> pending;
   private Session current;
@@ -95,7 +99,8 @@ public final class Connector implements AutoCloseable {
   }
 
   /**
-   * Makes a connector with other backoff and opening times (for tests).
+   * Makes a connector with other waits, for a host that wants a lost connection back sooner, or later. Each wait is
+   * spread by ±20 %, so the longest is a fifth longer than {@code maxBackoff}.
    *
    * @param address the listening side's WebSocket address
    * @param sessions starts a connecting session on a new link
@@ -108,6 +113,27 @@ public final class Connector implements AutoCloseable {
    */
   public Connector(URI address, Function<Link, Session> sessions, ScheduledExecutorService scheduler,
       Random jitter, Dialler dialler, Duration firstBackoff, Duration maxBackoff, Duration openTimeout) {
+    this(address, sessions, scheduler, jitter, dialler, firstBackoff, maxBackoff, openTimeout, Apart.EACH_ITS_THREAD);
+  }
+
+  /**
+   * Makes a connector on the host's threads only: the scheduler, on which nothing waits, the executor, and the
+   * dialler's own.
+   *
+   * @param address the listening side's WebSocket address
+   * @param sessions starts a connecting session on a new link
+   * @param scheduler runs the waits between attempts
+   * @param jitter spreads the waits
+   * @param dialler opens the connections (closed with the connector)
+   * @param firstBackoff the first wait
+   * @param maxBackoff the longest wait
+   * @param openTimeout the longest an opening may take
+   * @param executor runs each attempt, as the executor given to the sessions
+   */
+  public Connector(URI address, Function<Link, Session> sessions, ScheduledExecutorService scheduler,
+      Random jitter, Dialler dialler, Duration firstBackoff, Duration maxBackoff, Duration openTimeout,
+      Executor executor) {
+    this.executor = executor;
     this.address = address;
     this.sessions = sessions;
     this.scheduler = scheduler;
@@ -161,6 +187,23 @@ public final class Connector implements AutoCloseable {
    */
   public static CompletableFuture<Session> once(URI address, Function<Link, Session> sessions,
       ScheduledExecutorService scheduler, Dialler dialler, Duration openTimeout) {
+    return once(address, sessions, scheduler, dialler, openTimeout, Apart.EACH_ITS_THREAD);
+  }
+
+  /**
+   * As {@link #once(URI, Function, ScheduledExecutorService, Dialler, Duration)}, on the host's threads only: this
+   * one, the scheduler, on which nothing waits, the executor, and the dialler's own.
+   *
+   * @param address the listening side's WebSocket address
+   * @param sessions starts a connecting session on the new link
+   * @param scheduler gives up an opening that a dialler does not settle
+   * @param dialler opens the connection
+   * @param openTimeout the longest the opening may take
+   * @param executor runs the giving up, as the executor given to the sessions
+   * @return the session once it has started, or the cause of the failure
+   */
+  public static CompletableFuture<Session> once(URI address, Function<Link, Session> sessions,
+      ScheduledExecutorService scheduler, Dialler dialler, Duration openTimeout, Executor executor) {
     CompletableFuture<Session> result = new CompletableFuture<>();
     Incoming incoming = new Incoming() {
       @Override
@@ -175,7 +218,7 @@ public final class Connector implements AutoCloseable {
       result.completeExceptionally(e);
       return result;
     }
-    var guard = giveUpLater(open, scheduler, openTimeout);
+    var guard = giveUpLater(open, scheduler, openTimeout, executor);
     var unused = open.whenComplete((opened, failure) -> {
       guard.cancel(false);
       if (failure != null) {
@@ -209,8 +252,9 @@ public final class Connector implements AutoCloseable {
 
   /** A dialler that never settles is given up a little after its own time. */
   private static ScheduledFuture<?> giveUpLater(CompletableFuture<Link> open, ScheduledExecutorService scheduler,
-      Duration openTimeout) {
-    return scheduler.schedule(() -> open.cancel(true), openTimeout.toMillis() + 1_000, TimeUnit.MILLISECONDS);
+      Duration openTimeout, Executor executor) {
+    // what waits for the opening goes on from here, so not on the scheduler's thread
+    return scheduler.schedule(() -> Apart.startOrRun(executor, () -> open.cancel(true)), openTimeout.toMillis() + 1_000, TimeUnit.MILLISECONDS);
   }
 
   private static Throwable cause(Throwable failure) {
@@ -236,7 +280,7 @@ public final class Connector implements AutoCloseable {
       if (stopped || pending != null || opening != null || link != null) {
         return;
       }
-      pending = scheduler.schedule(this::attempt, 0, TimeUnit.MILLISECONDS);
+      pending = scheduler.schedule(this::attemptApart, 0, TimeUnit.MILLISECONDS);
     }
   }
 
@@ -283,11 +327,51 @@ public final class Connector implements AutoCloseable {
     dialler.close();
   }
 
-  /** Tells the connector a session opened: the next wait starts from the first again. */
+  /**
+   * {@return how long ago the connector last began to open a connection, or null when it has not yet}
+   */
+  public Duration sinceLastTry() {
+    synchronized (lock) {
+      return attempts == 0 ? null : Duration.ofNanos(Math.max(0, System.nanoTime() - lastTryNanos));
+    }
+  }
+
+  /** {@return how long until the next try, or null when none is waiting: it is connected, opening or closed} */
+  public Duration untilNextTry() {
+    synchronized (lock) {
+      return pending == null || stopped ? null : Duration.ofNanos(Math.max(0, pending.getDelay(TimeUnit.NANOSECONDS)));
+    }
+  }
+
+  /**
+   * Tries now, when the next try is waiting; the waits after it start from the first again.
+   *
+   * @return whether a try was waiting (false: it is connected, opening or closed)
+   */
+  public boolean tryNow() {
+    synchronized (lock) {
+      if (stopped || pending == null || !pending.cancel(false)) {
+        return false;
+      }
+      backoff = firstBackoff;
+      pending = scheduler.schedule(this::attemptApart, 0, TimeUnit.MILLISECONDS);
+      return true;
+    }
+  }
+
+  /**
+   * Tells the connector a session opened: the next wait starts from the first again. The connector sees that itself
+   * when the connection ends; a host need not call this.
+   */
   public void opened() {
     synchronized (lock) {
       backoff = firstBackoff;
     }
+  }
+
+  /** Not on the scheduler's thread: a dialler, or the first message of a session, may take time. */
+  private void attemptApart() {
+    Apart.startOrRun(executor, this::attempt);
   }
 
   private void attempt() {
@@ -300,12 +384,14 @@ public final class Connector implements AutoCloseable {
     long number;
     synchronized (lock) {
       number = ++attempts;
+      lastTryNanos = System.nanoTime();
     }
     Connection connection = new Connection(number);
     CompletableFuture<Link> open;
     try {
       open = dialler.dial(address, openTimeout, connection);
-    } catch (RuntimeException e) {
+    } catch (RuntimeException | Error e) {
+      // an Error too, such as no memory for a thread: it passes, and dialling must not have ended by then
       try {
         tellDialFailed(e);
       } finally {
@@ -317,7 +403,7 @@ public final class Connector implements AutoCloseable {
       opening = open;
       openingAttempt = number;
     }
-    var guard = giveUpLater(open, scheduler, openTimeout);
+    var guard = giveUpLater(open, scheduler, openTimeout, executor);
     var unused = open.whenComplete((opened, failure) -> {
       guard.cancel(false);
       synchronized (lock) {
@@ -347,7 +433,7 @@ public final class Connector implements AutoCloseable {
       long millis = backoff.toMillis();
       long spread = Math.round(millis * (0.8 + 0.4 * jitter.nextDouble()));
       backoff = backoff.multipliedBy(2).compareTo(maxBackoff) > 0 ? maxBackoff : backoff.multipliedBy(2);
-      pending = scheduler.schedule(this::attempt, spread, TimeUnit.MILLISECONDS);
+      pending = scheduler.schedule(this::attemptApart, spread, TimeUnit.MILLISECONDS);
     }
   }
 
@@ -360,6 +446,11 @@ public final class Connector implements AutoCloseable {
     private boolean started;
     private boolean ended;
     private String endReason;
+
+    /** {@return whether the connection's session was open at some time} */
+    final synchronized boolean hadOpened() {
+      return session != null && session.hasOpened();
+    }
 
     /** The connection has ended, and its session, if it has one, was told. Called once. */
     abstract void over();
@@ -459,12 +550,14 @@ public final class Connector implements AutoCloseable {
         linkAttempt = number;
       }
       Session newSession = null;
+      String failure = null;
       try {
         newSession = sessions.apply(opened);
       } catch (SessionClosed e) {
-        // closed during its first message: the dialler reports the end
-      } catch (RuntimeException e) {
-        opened.close("this side failed to start a session: " + e.getMessage());
+        failure = e.getMessage();
+      } catch (RuntimeException | Error e) {
+        failure = "this side failed to start a session: " + e.getMessage();
+        opened.close(failure);
       }
       boolean stoppedMeanwhile;
       synchronized (lock) {
@@ -478,10 +571,20 @@ public final class Connector implements AutoCloseable {
         newSession.close("the other side stopped");
       }
       begin(newSession);
+      // the dialler reports each end; if one does not, the connection is over all the same, and is dialled again
+      if (failure != null) {
+        ended(failure);
+      } else if (newSession != null) {
+        Session watched = newSession;
+        watched.whenOver(() -> ended(watched.closeReason()));
+      }
     }
 
     @Override
     void over() {
+      if (hadOpened()) {
+        Connector.this.opened();
+      }
       retry();
     }
   }

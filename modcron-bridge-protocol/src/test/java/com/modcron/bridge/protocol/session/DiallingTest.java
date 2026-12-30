@@ -157,6 +157,189 @@ class DiallingTest {
     assertThat(link.closes).containsExactly("the other side stopped");
   }
 
+  private Connector connector(java.util.function.Function<Link, Session> sessions, Duration first, Duration longest) {
+    return new Connector(ADDRESS, sessions, scheduler, new Random(1), dialler, first, longest, Duration.ofSeconds(5));
+  }
+
+  /** A host's dialler that breaks its promise: it does not report that a connection ended. */
+  @Test
+  void aConnectionWhoseSessionIsOverIsDialledAgainAlsoWhenTheDiallerSaysNothing() throws Exception {
+    List<Session> sessions = new CopyOnWriteArrayList<>();
+    Connector connector = connector(link -> {
+      Session session = start(link, new Quiet());
+      sessions.add(session);
+      return session;
+    }, Duration.ofMillis(10), Duration.ofMillis(20));
+    connector.start();
+    awaitCount(dialler.dials, 1);
+    dialler.dials.getFirst().complete(new OpenLink());
+    awaitCount(sessions, 1);
+    sessions.getFirst().close("nothing heard");
+    awaitCount(dialler.dials, 2);
+    // told late after all: the connection that is being opened now is left alone
+    dialler.inbounds.getFirst().ended("late");
+    Thread.sleep(200);
+    assertThat(dialler.dials).hasSize(2);
+    connector.close();
+  }
+
+  @Test
+  void aSessionThatCannotStartIsTriedAgainAlsoWhenTheDiallerSaysNothing() throws Exception {
+    List<Error> thrown = List.of(new InternalError("thrown by the test"), new OutOfMemoryError("thrown by the test"));
+    java.util.concurrent.atomic.AtomicInteger starts = new java.util.concurrent.atomic.AtomicInteger();
+    Connector connector = connector(link -> {
+      int start = starts.getAndIncrement();
+      if (start < thrown.size()) {
+        throw thrown.get(start);
+      }
+      throw new IllegalStateException("no keys");
+    }, Duration.ofMillis(10), Duration.ofMillis(20));
+    connector.start();
+    for (int i = 0; i < 4; i++) {
+      awaitCount(dialler.dials, i + 1);
+      OpenLink link = new OpenLink();
+      dialler.dials.get(i).complete(link);
+      awaitCount(link.closes, 1);
+    }
+    awaitCount(dialler.dials, 5);
+    connector.close();
+  }
+
+  @Test
+  void aDiallerThatThrowsIsAskedAgain() throws Exception {
+    java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
+    List<Throwable> causes = new CopyOnWriteArrayList<>();
+    Connector connector = new Connector(ADDRESS, link -> start(link, new Quiet()), scheduler, new Random(1),
+        (address, openTimeout, inbound) -> {
+          if (asked.incrementAndGet() % 2 == 0) {
+            throw new IllegalStateException("thrown by the test");
+          }
+          throw new OutOfMemoryError("unable to create native thread (thrown by the test)");
+        }, Duration.ofMillis(10), Duration.ofMillis(20), Duration.ofSeconds(5)).onDialFailed(causes::add);
+    connector.start();
+    awaitCount(causes, 4);
+    connector.close();
+    assertThat(causes.subList(0, 4)).hasOnlyElementsOfTypes(OutOfMemoryError.class, IllegalStateException.class);
+  }
+
+  @Test
+  void aHostCanAskWhenItIsTriedNextAndHaveItTriedNow() throws Exception {
+    Connector connector = connector(link -> start(link, new Quiet()), Duration.ofHours(1), Duration.ofHours(4));
+    assertThat(connector.sinceLastTry()).isNull();
+    assertThat(connector.untilNextTry()).isNull();
+    connector.start();
+    awaitCount(dialler.dials, 1);
+    assertThat(connector.untilNextTry()).as("while it opens").isNull();
+    assertThat(connector.tryNow()).as("while it opens").isFalse();
+    dialler.dials.getFirst().completeExceptionally(new IOException("refused"));
+    assertThat(nextTry(connector)).isBetween(Duration.ofMinutes(47), Duration.ofMinutes(73));
+    assertThat(connector.sinceLastTry()).isLessThan(Duration.ofMinutes(5));
+    assertThat(connector.tryNow()).isTrue();
+    awaitCount(dialler.dials, 2);
+    dialler.dials.get(1).completeExceptionally(new IOException("refused"));
+    assertThat(nextTry(connector)).as("the waits start from the first again").isLessThan(Duration.ofMinutes(73));
+    connector.close();
+    assertThat(connector.untilNextTry()).isNull();
+    assertThat(connector.tryNow()).isFalse();
+    assertThat(dialler.dials).hasSize(2);
+  }
+
+  /** The wait grows to the longest and no further; a session that opened starts it from the first again. */
+  @Test
+  void theWaitGrowsToTheLongestAndStartsAgainAfterASessionThatOpened() throws Exception {
+    MemoryPairing listening = new MemoryPairing("modcron-2");
+    MemoryPairing connecting = new MemoryPairing("modcron-1");
+    connecting.paste(listening.make(null));
+    CompletableFuture<Session> opened = new CompletableFuture<>();
+    Connector connector = connector(link -> Session.connecting(link, connecting, new SessionListener() {
+      @Override
+      public void opened(Session session, Hello other) {
+        opened.complete(session);
+      }
+
+      @Override
+      public void frame(Session session, Frame frame) {}
+
+      @Override
+      public void chunk(Session session, Chunk chunk) {}
+
+      @Override
+      public void closed(Session session, String reason) {}
+    }, SessionTest.hello("modcron-1", Kind.SERVER, 1), PATIENT, scheduler, new SecureRandom()), Duration.ofMinutes(1),
+        Duration.ofMinutes(15));
+    connector.start();
+    int dials = 0;
+    // 1, 2, 4, 8, 15 and 15 minutes, each spread by a fifth
+    for (int minutes : new int[] {1, 2, 4, 8, 15, 15}) {
+      awaitCount(dialler.dials, ++dials);
+      dialler.dials.get(dials - 1).completeExceptionally(new IOException("refused"));
+      Duration wait = nextTry(connector);
+      assertThat(wait).isBetween(Duration.ofSeconds(minutes * 60L * 8 / 10 - 30), Duration.ofSeconds(
+          minutes * 60L * 12 / 10 + 1));
+      attemptNow(connector);
+    }
+    awaitCount(dialler.dials, ++dials);
+    Dialler.Inbound inbound = dialler.inbounds.get(dials - 1);
+    java.util.concurrent.ExecutorService wire = Executors.newSingleThreadExecutor();
+    try {
+      Session far = Session.listening(new Link() {
+        @Override
+        public CompletableFuture<Void> send(ByteBuffer message) {
+          wire.execute(() -> inbound.received(message));
+          return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public void close(String reason) {}
+      }, listening, new Quiet(), SessionTest.hello("modcron-2", Kind.SERVER, 1), PATIENT, scheduler,
+          new SecureRandom());
+      java.util.concurrent.ExecutorService toFar = Executors.newSingleThreadExecutor();
+      try {
+        dialler.dials.get(dials - 1).complete(new Link() {
+          @Override
+          public CompletableFuture<Void> send(ByteBuffer message) {
+            toFar.execute(() -> far.received(message));
+            return CompletableFuture.completedFuture(null);
+          }
+
+          @Override
+          public void close(String reason) {}
+        });
+        opened.get(20, TimeUnit.SECONDS);
+        assertThat(connector.untilNextTry()).as("while it is connected").isNull();
+        inbound.ended("cut");
+        assertThat(nextTry(connector)).isLessThan(Duration.ofSeconds(73));
+      } finally {
+        toFar.shutdownNow();
+      }
+    } finally {
+      wire.shutdownNow();
+      connector.close();
+    }
+  }
+
+  /** The wait before the next try, once the connector has seen the last one fail. */
+  private static Duration nextTry(Connector connector) throws InterruptedException {
+    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    Duration next = connector.untilNextTry();
+    while (next == null && System.nanoTime() < end) {
+      Thread.sleep(5);
+      next = connector.untilNextTry();
+    }
+    assertThat(next).as("a next try is waiting").isNotNull();
+    return next;
+  }
+
+  /** Runs the waiting try at once and leaves the waits as they are, which {@link Connector#tryNow()} does not. */
+  private static void attemptNow(Connector connector) throws Exception {
+    java.lang.reflect.Field pending = Connector.class.getDeclaredField("pending");
+    pending.setAccessible(true);
+    ((java.util.concurrent.ScheduledFuture<?>) pending.get(connector)).cancel(false);
+    java.lang.reflect.Method attempt = Connector.class.getDeclaredMethod("attempt");
+    attempt.setAccessible(true);
+    attempt.invoke(connector);
+  }
+
   @Test
   void oneDialThatFailsSaysWhyAndIsNotTriedAgain() throws Exception {
     IOException refused = new IOException("refused");
