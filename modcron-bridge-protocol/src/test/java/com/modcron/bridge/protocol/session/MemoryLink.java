@@ -51,6 +51,17 @@ final class MemoryLink implements Link {
     farKnown.countDown();
   }
 
+  /** What this end has sent and sends arrives this much later, as on a network that stalls. */
+  void stall(java.time.Duration forThisLong) {
+    delivery.execute(() -> {
+      try {
+        Thread.sleep(forThisLong.toMillis());
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+    });
+  }
+
   private void awaitFar() {
     try {
       if (!farKnown.await(10, TimeUnit.SECONDS)) {

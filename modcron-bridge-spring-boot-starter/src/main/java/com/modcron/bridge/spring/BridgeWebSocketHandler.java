@@ -11,6 +11,9 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.springframework.web.socket.BinaryMessage;
@@ -102,8 +105,9 @@ public class BridgeWebSocketHandler extends BinaryWebSocketHandler {
 
   /**
    * A connection as its session sees it. The web server writes on the calling thread and holds it for as long as the
-   * other side reads nothing (Tomcat: 20 seconds a write), so each write and the close get a thread of their own, and
-   * the session's own limits apply to the wait.
+   * other side reads nothing (Tomcat: 20 seconds a write), so the writes and the close each get a thread of their own,
+   * and the session's own limits apply to the wait. They are ordinary threads: the session's pings go this way too, and
+   * must not wait for the few threads that carry virtual ones while the app is busy.
    */
   static final class SocketLink implements Link {
     /** How long a close waits for the web server to have closed, and how long Tomcat then waits to say its close. */
@@ -112,22 +116,31 @@ public class BridgeWebSocketHandler extends BinaryWebSocketHandler {
     private static final String TOMCAT_WRITE_LIMIT = "org.apache.tomcat.websocket.BLOCKING_SEND_TIMEOUT";
 
     private final WebSocketSession socket;
+    /** One thread, ended when idle: a session sends one message at a time. */
+    private final ThreadPoolExecutor writer = new ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS,
+        new LinkedBlockingQueue<>(), Thread.ofPlatform().daemon().name("modcron-bridge-write").factory());
 
     SocketLink(WebSocketSession socket) {
       this.socket = socket;
+      writer.allowCoreThreadTimeOut(true);
     }
 
     @Override
     public CompletableFuture<Void> send(ByteBuffer message) {
       CompletableFuture<Void> sent = new CompletableFuture<>();
-      Thread.ofVirtual().name("modcron-bridge-write").start(() -> {
-        try {
-          socket.sendMessage(new BinaryMessage(message, true));
-          sent.complete(null);
-        } catch (IOException | RuntimeException e) {
-          sent.completeExceptionally(e);
-        }
-      });
+      try {
+        writer.execute(() -> {
+          try {
+            socket.sendMessage(new BinaryMessage(message, true));
+            sent.complete(null);
+          } catch (IOException | RuntimeException | Error e) {
+            sent.completeExceptionally(e);
+          }
+        });
+      } catch (OutOfMemoryError e) {
+        // the system gives no thread now
+        sent.completeExceptionally(e);
+      }
       return sent;
     }
 
@@ -146,7 +159,7 @@ public class BridgeWebSocketHandler extends BinaryWebSocketHandler {
           LOG.log(Level.FINE, "bridge: limiting the close of a connection", e);
         }
       }
-      Thread closing = Thread.ofVirtual().name("modcron-bridge-close").start(() -> {
+      Thread closing = Thread.ofPlatform().daemon().name("modcron-bridge-close").start(() -> {
         try {
           socket.close(CloseStatus.NORMAL.withReason(shortReason));
         } catch (IOException | RuntimeException e) {

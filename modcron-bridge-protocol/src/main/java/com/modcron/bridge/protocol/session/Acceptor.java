@@ -1,9 +1,10 @@
 package com.modcron.bridge.protocol.session;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.function.Function;
 
 /**
@@ -14,6 +15,7 @@ public final class Acceptor implements AutoCloseable {
   private static final String STOPPED = "the other side stopped";
 
   private final Function<Link, Session> sessions;
+  private final Executor executor;
   private final Set<Session> held = ConcurrentHashMap.newKeySet();
   private final Object lock = new Object();
   private boolean closed;
@@ -24,7 +26,18 @@ public final class Acceptor implements AutoCloseable {
    * @param sessions starts a listening session on a new link ({@link Session#listening})
    */
   public Acceptor(Function<Link, Session> sessions) {
+    this(sessions, Apart.EACH_ITS_THREAD);
+  }
+
+  /**
+   * Makes an acceptor on the host's threads only.
+   *
+   * @param sessions starts a listening session on a new link
+   * @param executor runs the closing of each session, as the executor given to the sessions
+   */
+  public Acceptor(Function<Link, Session> sessions, Executor executor) {
     this.sessions = sessions;
+    this.executor = executor;
   }
 
   /**
@@ -74,14 +87,18 @@ public final class Acceptor implements AutoCloseable {
       closed = true;
       open = List.copyOf(held);
     }
-    List<Thread> closing = new ArrayList<>();
+    CountDownLatch closing = new CountDownLatch(open.size());
     for (Session session : open) {
-      closing.add(Thread.ofVirtual().name("modcron-bridge-close").start(() -> session.close(reason)));
+      Apart.startOrRun(executor, () -> {
+        try {
+          session.close(reason);
+        } finally {
+          closing.countDown();
+        }
+      });
     }
     try {
-      for (Thread thread : closing) {
-        thread.join();
-      }
+      closing.await();
     } catch (InterruptedException e) {
       // they go on closing without this thread
       Thread.currentThread().interrupt();

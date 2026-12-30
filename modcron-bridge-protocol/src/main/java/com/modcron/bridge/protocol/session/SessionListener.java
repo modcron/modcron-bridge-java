@@ -65,13 +65,16 @@ public interface SessionListener {
    */
   default void refused(Session session, UUID id, Refusal refusal) {
     // never written on the reading thread (see Session): a reader waiting to write cannot read
-    Thread.ofVirtual().name("modcron-bridge-refusal").start(() -> {
+    boolean started = session.apart(() -> {
       try {
         session.send(new Frame.Ack(id, refusal.result(), refusal.words()));
       } catch (SessionClosed e) {
         // nobody to tell
       }
     });
+    if (!started) {
+      session.close("this side has no thread to answer with");
+    }
   }
 
   /**

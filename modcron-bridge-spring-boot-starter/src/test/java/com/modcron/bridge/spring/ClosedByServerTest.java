@@ -10,6 +10,7 @@ import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -42,6 +43,26 @@ class ClosedByServerTest {
     BridgeWebSocketHandler.SocketLink link = new BridgeWebSocketHandler.SocketLink(socket);
     assertThatCode(() -> link.close("unpaired")).doesNotThrowAnyException();
     assertThat(closed.await(10, TimeUnit.SECONDS)).as("the web server was asked to close").isTrue();
+  }
+
+  /** Pings go this way too: on a virtual thread they would wait for work that holds the threads those share. */
+  @Test
+  void writesAndTheCloseRunOnOrdinaryThreads() throws Exception {
+    Map<String, Boolean> virtual = new ConcurrentHashMap<>();
+    CountDownLatch both = new CountDownLatch(2);
+    WebSocketSession noting = (WebSocketSession) Proxy.newProxyInstance(getClass().getClassLoader(),
+        new Class<?>[] {WebSocketSession.class}, (proxy, method, args) -> {
+          if (method.getName().equals("sendMessage") || method.getName().equals("close")) {
+            virtual.put(method.getName(), Thread.currentThread().isVirtual());
+            both.countDown();
+          }
+          return null;
+        });
+    BridgeWebSocketHandler.SocketLink link = new BridgeWebSocketHandler.SocketLink(noting);
+    link.send(ByteBuffer.allocate(10)).get(10, TimeUnit.SECONDS);
+    link.close("done");
+    assertThat(both.await(10, TimeUnit.SECONDS)).isTrue();
+    assertThat(virtual).isEqualTo(Map.of("sendMessage", false, "close", false));
   }
 
   /** Taken as sent, the session would go on as if the other side had the message. */

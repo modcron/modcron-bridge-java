@@ -19,10 +19,12 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -67,6 +69,7 @@ public final class Session {
   private final SessionListener listener;
   private final Hello ownHello;
   private final Timing timing;
+  private final Executor executor;
   private final NoiseHandshake handshake;
   private final FrameCodec.Reader reader;
   private final ReentrantLock sendLock = new ReentrantLock();
@@ -95,6 +98,10 @@ public final class Session {
   private boolean otherSideEnded;
   /** Whether this side has (under {@code sendLock}). */
   private boolean ended;
+  /** Whether the end of this session, found by the liveness check, is on its way. */
+  private final AtomicBoolean ending = new AtomicBoolean();
+  private final AtomicBoolean pongWaiting = new AtomicBoolean();
+  private volatile boolean hasOpened;
   /** Set once this side has begun to close, with why: from then on nothing new is sent but the {@code bye}. */
   private volatile String closing;
   /** The thread that tells the listener that the session opened, while it does (under {@code stateLock}). */
@@ -106,7 +113,8 @@ public final class Session {
   private boolean over;
 
   private Session(boolean connecting, Link link, Pairing pairing, SessionListener listener, Hello ownHello,
-      Timing timing, ScheduledExecutorService scheduler, SecureRandom random) {
+      Timing timing, ScheduledExecutorService scheduler, SecureRandom random, Executor executor) {
+    this.executor = executor;
     this.connecting = connecting;
     this.link = link;
     this.pairing = pairing;
@@ -140,7 +148,27 @@ public final class Session {
    */
   public static Session connecting(Link link, Pairing pairing, SessionListener listener, Hello ownHello,
       Timing timing, ScheduledExecutorService scheduler, SecureRandom random) {
-    Session session = new Session(true, link, pairing, listener, ownHello, timing, scheduler, random);
+    return connecting(link, pairing, listener, ownHello, timing, scheduler, random, Apart.EACH_ITS_THREAD);
+  }
+
+  /**
+   * As {@link #connecting(Link, Pairing, SessionListener, Hello, Timing, ScheduledExecutorService, SecureRandom)}, on
+   * the host's threads only: the scheduler, on which nothing waits, the executor, and those that call the session.
+   *
+   * @param link the new connection
+   * @param pairing this side's pairing with the side it connects to
+   * @param listener told what happens
+   * @param ownHello this side's {@code hello}, without a token
+   * @param timing liveness times
+   * @param scheduler looks whether it is time for a ping, or the other side is silent
+   * @param random for the ephemeral key
+   * @param executor runs what may wait for the connection: pings, pongs, the bye, and the end of a session whose other
+   *     side is silent. A task must not wait there for another, so not a bounded pool; ordinary threads, not virtual ones
+   * @return the session
+   */
+  public static Session connecting(Link link, Pairing pairing, SessionListener listener, Hello ownHello,
+      Timing timing, ScheduledExecutorService scheduler, SecureRandom random, Executor executor) {
+    Session session = new Session(true, link, pairing, listener, ownHello, timing, scheduler, random, executor);
     session.sendRaw(session.handshake.writeMessage(new byte[0]));
     return session;
   }
@@ -159,7 +187,27 @@ public final class Session {
    */
   public static Session listening(Link link, Pairing pairing, SessionListener listener, Hello ownHello,
       Timing timing, ScheduledExecutorService scheduler, SecureRandom random) {
-    return new Session(false, link, pairing, listener, ownHello, timing, scheduler, random);
+    return listening(link, pairing, listener, ownHello, timing, scheduler, random, Apart.EACH_ITS_THREAD);
+  }
+
+  /**
+   * As {@link #listening(Link, Pairing, SessionListener, Hello, Timing, ScheduledExecutorService, SecureRandom)}, on
+   * the host's threads only: the scheduler, on which nothing waits, the executor, and those that call the session.
+   *
+   * @param link the new connection
+   * @param pairing this side's pairing
+   * @param listener told what happens
+   * @param ownHello this side's {@code hello}, without a token
+   * @param timing liveness times
+   * @param scheduler looks whether it is time for a ping, or the other side is silent
+   * @param random for the ephemeral key
+   * @param executor runs what may wait for the connection: pings, pongs, the bye, and the end of a session whose other
+   *     side is silent. A task must not wait there for another, so not a bounded pool; ordinary threads, not virtual ones
+   * @return the session
+   */
+  public static Session listening(Link link, Pairing pairing, SessionListener listener, Hello ownHello,
+      Timing timing, ScheduledExecutorService scheduler, SecureRandom random, Executor executor) {
+    return new Session(false, link, pairing, listener, ownHello, timing, scheduler, random, executor);
   }
 
   /** {@return whether both hellos have passed and the session is not closed} */
@@ -170,6 +218,20 @@ public final class Session {
   /** {@return whether the session is over} */
   public boolean isClosed() {
     return state == State.CLOSED;
+  }
+
+  /** {@return whether the session was open at some time} */
+  boolean hasOpened() {
+    return hasOpened;
+  }
+
+  /**
+   * {@return how long ago the other side was last heard: any message of it, a ping too} Before the first one, since the
+   * session started; after the session is over it goes on counting. By a clock that does not jump when the time of day
+   * is set. While the listener has bytes in hand nothing is read, so it grows although the other side may be there.
+   */
+  public Duration heardAgo() {
+    return Duration.ofNanos(Math.max(0, System.nanoTime() - lastReceivedNanos));
   }
 
   /** {@return the other side's hello, or null before it arrived} */
@@ -412,7 +474,11 @@ public final class Session {
         if (state == State.CLOSED) {
           throw new SessionClosed(closeReason);
         }
-        link.send(ByteBuffer.wrap(transport.encrypt(part))).get(until - System.nanoTime(), TimeUnit.NANOSECONDS);
+        // apart: a link may hold the thread that sends for as long as the other side takes nothing
+        byte[] message = transport.encrypt(part);
+        CompletableFuture<Void> sent = new CompletableFuture<>();
+        Apart.startOrRun(executor, () -> sendInto(sent, message));
+        sent.get(until - System.nanoTime(), TimeUnit.NANOSECONDS);
       }
       return true;
     } catch (ExecutionException e) {
@@ -422,6 +488,20 @@ public final class Session {
       return false;
     } finally {
       sendLock.unlock();
+    }
+  }
+
+  private void sendInto(CompletableFuture<Void> sent, byte[] message) {
+    try {
+      var unused = link.send(ByteBuffer.wrap(message)).whenComplete((done, failure) -> {
+        if (failure == null) {
+          sent.complete(null);
+        } else {
+          sent.completeExceptionally(failure);
+        }
+      });
+    } catch (RuntimeException | Error e) {
+      sent.completeExceptionally(e);
     }
   }
 
@@ -600,13 +680,7 @@ public final class Session {
         requireOpen();
         // never written on the reading thread: a reader waiting to write cannot read, and with both sides backed up
         // the two readers would wait on each other until the liveness timeout
-        Thread.ofVirtual().name("modcron-bridge-pong").start(() -> {
-          try {
-            send(new Pong(Instant.now()));
-          } catch (SessionClosed e) {
-            // nothing to answer on
-          }
-        });
+        answerPing();
       }
       case Pong pong -> requireOpen();
       default -> {
@@ -650,6 +724,7 @@ public final class Session {
         return;
       }
       state = State.OPEN;
+      hasOpened = true;
       tellingOpened = Thread.currentThread();
     }
     try {
@@ -746,22 +821,73 @@ public final class Session {
     }
   }
 
+  /** Whatever is thrown, the next check comes: the scheduler would drop the task, and a silent side go unnoticed. */
   private void checkLiveness() {
+    try {
+      checkSilence();
+    } catch (RuntimeException | Error e) {
+      LOG.log(Level.WARNING, "bridge: a check for a silent other side failed; the next one goes on", e);
+    }
+  }
+
+  private void checkSilence() {
     if (state == State.CLOSED) {
       return;
     }
     long now = System.nanoTime();
     long gone = timing.goneAfter().toNanos();
     if (askedNanos != 0 && state == State.HELLO && now - askedNanos > Math.min(gone / 2, ASK_LIMIT.toNanos())) {
-      close(PairingWords.notPaired(purpose, null));
+      endApart(() -> close(PairingWords.notPaired(purpose, null)));
     } else if (state != State.OPEN && now - startedNanos > gone) {
-      finish("the handshake did not finish within " + seconds(timing.goneAfter()));
+      endApart(() -> finish("the handshake did not finish within " + seconds(timing.goneAfter())));
     } else if (!readerHeld && now - lastReceivedNanos > gone) {
-      finish("the other side is gone: nothing heard for " + seconds(timing.goneAfter()));
+      endApart(() -> finish("the other side is gone: nothing heard for " + seconds(timing.goneAfter())));
     } else if (state == State.OPEN && now - lastSentNanos > timing.pingAfter().toNanos() && !sendLock.isLocked()) {
       // never written on this thread: on a link that takes nothing the ping waits, and this check must go on meanwhile
       // to notice the silence
-      Thread.ofVirtual().name("modcron-bridge-ping").start(this::ping);
+      apart(this::ping);
+    }
+  }
+
+  /**
+   * Runs a task on the host's executor, or on a thread of its own.
+   *
+   * @param task the task
+   * @return whether it was started
+   */
+  boolean apart(Runnable task) {
+    return Apart.start(executor, task);
+  }
+
+  /** The scheduler's thread serves other sessions too: closing a link, and what a listener then does, may take time. */
+  private void endApart(Runnable end) {
+    if (ending.compareAndSet(false, true)) {
+      Apart.startOrRun(executor, () -> {
+        try {
+          end.run();
+        } finally {
+          ending.set(false);
+        }
+      });
+    }
+  }
+
+  /** One at a time: while a pong waits behind a send that is held back, the pings that come meanwhile get that one. */
+  private void answerPing() {
+    if (!pongWaiting.compareAndSet(false, true)) {
+      return;
+    }
+    boolean started = apart(() -> {
+      try {
+        send(new Pong(Instant.now()));
+      } catch (SessionClosed e) {
+        // nothing to answer on
+      } finally {
+        pongWaiting.set(false);
+      }
+    });
+    if (!started) {
+      pongWaiting.set(false);
     }
   }
 
