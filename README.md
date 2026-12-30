@@ -27,9 +27,9 @@ server by one paired, encrypted, reliable connection: a **bridge**.
 
 ## In a Spring Boot app
 
-Add the starter (from `https://repo.luumo.ai/releases`). It needs Java 21 or newer and Spring Boot 4.0 or later
-(checked down to 4.0.0 / Jackson 3.0.0 by the build). **Spring Boot 3.x is not supported:** the library is built on
-Jackson 3 (`tools.jackson`) and Spring Boot 4's modules, which 3.x doesn't have.
+Add the starter (from `https://repo.luumo.ai/releases`). It is built for Java 21 or newer (its tests run on Java 27)
+and needs Spring Boot 4.0 or later (checked down to 4.0.0 / Jackson 3.0.0 by the build). **Spring Boot 3.x is not
+supported:** the library is built on Jackson 3 (`tools.jackson`) and Spring Boot 4's modules, which 3.x doesn't have.
 
 ```xml
 <dependency>
@@ -146,9 +146,10 @@ in [GLOSSARY.md](GLOSSARY.md).
 
 ## Build and proof
 
-Needs Java 21 or newer and Maven: `mvn verify`. Error Prone and javadoc run at zero warnings. One test reads frames
-with the released 0.1.0 protocol jar, which the build copies from your Maven repositories: an offline build (`-o`)
-needs `com.modcron:modcron-bridge-protocol:0.1.0` in the local repository first.
+Builds for Java 21 or newer, with Maven: `mvn verify` (the tests run on Java 27; they are not run on Java 21).
+Error Prone and javadoc run at zero warnings. One test reads frames with the released 0.1.0 protocol jar, which the
+build copies from your Maven repositories: an offline build (`-o`) needs `com.modcron:modcron-bridge-protocol:0.1.0` in
+the local repository first.
 
 The tests are the proof, with fixed seeds, against a stand-in Modcron in test scope (a connecting side built on the
 protocol module):
