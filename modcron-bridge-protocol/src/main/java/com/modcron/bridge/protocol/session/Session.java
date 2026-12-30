@@ -16,6 +16,8 @@ import java.nio.ByteBuffer;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -28,7 +30,8 @@ import java.util.logging.Logger;
 /**
  * One connection of a bridge, from this side: the Noise handshake, the pairing checks, the {@code hello}s and the
  * version check, then frames both ways, with liveness. Delivery (acknowledgements, resending, the window) is the
- * side's business, above this.
+ * side's business, above this. A session whose {@link Purpose} carries bytes has no messages: it is one stream of
+ * plain bytes each way ({@link #sendBytes(ByteBuffer)}, {@link #sendEnd()}).
  *
  * <p>{@link #received(ByteBuffer)} and {@link #linkClosed(String)} are called by whatever hosts the WebSocket, one at a
  * time; {@link #send(Frame)} and {@link #send(Chunk)} may be called by any thread.
@@ -60,6 +63,7 @@ public final class Session {
 
   private final Pairing pairing;
   private final Purpose purpose;
+  private final boolean carriesBytes;
   private final SessionListener listener;
   private final Hello ownHello;
   private final Timing timing;
@@ -84,6 +88,12 @@ public final class Session {
   private volatile boolean otherSideSaidBye;
   private volatile String closeReason;
   private volatile long askedNanos;
+  /** Whether the listener has bytes in hand: nothing is read meanwhile, so silence says nothing of the other side. */
+  private volatile boolean readerHeld;
+  /** Whether the other side has sent its last bytes (the reading thread's own). */
+  private boolean otherSideEnded;
+  /** Whether this side has (under {@code sendLock}). */
+  private boolean ended;
   /** Set once this side has begun to close, with why: from then on nothing new is sent but the {@code bye}. */
   private volatile String closing;
   /** The thread that tells the listener that the session opened, while it does (under {@code stateLock}). */
@@ -100,6 +110,7 @@ public final class Session {
     this.link = link;
     this.pairing = pairing;
     this.purpose = pairing.purpose();
+    this.carriesBytes = purpose.carries() == Purpose.Carries.BYTES;
     this.listener = listener;
     this.ownHello = ownHello;
     this.timing = timing;
@@ -234,6 +245,9 @@ public final class Session {
    * @throws SessionClosed if the session is closed or closing (or closes while sending)
    */
   public int send(Frame frame) {
+    if (carriesBytes && !isControl(frame)) {
+      throw new IllegalStateException("this session carries bytes, not messages");
+    }
     FrameCodec.Encoded encoded = FrameCodec.encode(frame);
     sendLock.lock();
     try {
@@ -254,6 +268,9 @@ public final class Session {
    * @throws SessionClosed if the session is closed or closing (or closes while sending)
    */
   public void send(Chunk chunk) {
+    if (carriesBytes) {
+      throw new IllegalStateException("this session carries bytes, not messages");
+    }
     byte[] plaintext = FrameCodec.encode(chunk);
     sendLock.lock();
     try {
@@ -262,6 +279,62 @@ public final class Session {
     } finally {
       sendLock.unlock();
     }
+  }
+
+  /**
+   * Sends bytes, in a session whose purpose carries bytes; returns when the link has taken them all. While the other
+   * side takes nothing this waits, for as long as the other side is heard; a {@link #close(String)} ends the wait. One
+   * thread at a time: the bytes of two would mix.
+   *
+   * @param data the bytes; read to its limit
+   * @throws SessionClosed if the session is closed or closing (or closes while sending)
+   */
+  public void sendBytes(ByteBuffer data) {
+    requireCarriesBytes();
+    while (data.hasRemaining()) {
+      byte[] piece = new byte[1 + Math.min(FrameCodec.MAX_BYTES_DATA_BYTES, data.remaining())];
+      piece[0] = FrameCodec.BYTES;
+      data.get(piece, 1, piece.length - 1);
+      sendPiece(piece);
+    }
+  }
+
+  /**
+   * Says that this side has sent its last bytes, in a session whose purpose carries bytes. The other side may go on
+   * sending; the session stays open until one of them closes it.
+   *
+   * @throws SessionClosed if the session is closed or closing (or closes while sending)
+   */
+  public void sendEnd() {
+    requireCarriesBytes();
+    sendPiece(new byte[] {FrameCodec.END});
+  }
+
+  private void requireCarriesBytes() {
+    if (!carriesBytes) {
+      throw new IllegalStateException("this session carries messages, not bytes");
+    }
+  }
+
+  private void sendPiece(byte[] piece) {
+    sendLock.lock();
+    try {
+      requireNotClosing();
+      if (state == State.HANDSHAKE || state == State.HELLO) {
+        throw new IllegalStateException("the session is not open yet");
+      }
+      if (ended) {
+        throw new IllegalStateException("this side has sent its last bytes");
+      }
+      ended = piece[0] == FrameCodec.END;
+      sendEncrypted(piece);
+    } finally {
+      sendLock.unlock();
+    }
+  }
+
+  private static boolean isControl(Frame frame) {
+    return frame instanceof Hello || frame instanceof Bye || frame instanceof Ping || frame instanceof Pong;
   }
 
   /**
@@ -354,7 +427,12 @@ public final class Session {
       if (state == State.HANDSHAKE) {
         handshakeMessage(bytes);
       } else {
-        Object read = reader.readUnparsed(transport.decrypt(bytes));
+        byte[] plaintext = transport.decrypt(bytes);
+        if (carriesBytes) {
+          readOfBytes(plaintext);
+          return;
+        }
+        Object read = reader.readUnparsed(plaintext);
         if (read instanceof byte[] json) {
           read = readOrRefuse(json);
         }
@@ -380,6 +458,52 @@ public final class Session {
       // a bad key from the other side, a pairing file that cannot be saved, a listener that failed: never leave the
       // session open and silent until the liveness timeout
       close("this side failed: " + e);
+    }
+  }
+
+  /** One transport message of a session that carries bytes: bytes, their end, or one of the session's own frames. */
+  private void readOfBytes(byte[] plaintext) {
+    byte kind = plaintext.length == 0 ? 0 : plaintext[0];
+    switch (kind) {
+      case FrameCodec.BYTES -> {
+        requireOpen();
+        if (otherSideEnded) {
+          throw new ProtocolViolation("bytes after their end");
+        }
+        if (plaintext.length == 1) {
+          throw new ProtocolViolation("bytes without any");
+        }
+        hand(() -> listener.bytes(this, ByteBuffer.wrap(plaintext, 1, plaintext.length - 1).slice()));
+      }
+      case FrameCodec.END -> {
+        requireOpen();
+        if (otherSideEnded || plaintext.length != 1) {
+          throw new ProtocolViolation("an end of bytes that is not one");
+        }
+        otherSideEnded = true;
+        hand(() -> listener.end(this));
+      }
+      case FrameCodec.JSON -> {
+        // within one transport message: whoever has not said hello yet cannot make this side hold more
+        Frame frame = FrameCodec.parse(Arrays.copyOfRange(plaintext, 1, plaintext.length));
+        if (!isControl(frame)) {
+          throw new ProtocolViolation("a message in a session that carries bytes");
+        }
+        frame(frame);
+      }
+      default -> throw new ProtocolViolation("unknown frame kind 0x" + Integer.toHexString(kind & 0xff)
+          + " in a session that carries bytes");
+    }
+  }
+
+  /** Hands bytes on; the time the listener takes is not silence of the other side, whose own count starts after it. */
+  private void hand(Runnable toListener) {
+    readerHeld = true;
+    try {
+      toListener.run();
+    } finally {
+      lastReceivedNanos = System.nanoTime();
+      readerHeld = false;
     }
   }
 
@@ -564,7 +688,12 @@ public final class Session {
       if (state == State.CLOSED) {
         throw new SessionClosed(closeReason);
       }
-      link.send(ByteBuffer.wrap(message)).get(timing.goneAfter().toMillis(), TimeUnit.MILLISECONDS);
+      CompletableFuture<Void> sent = link.send(ByteBuffer.wrap(message));
+      if (carriesBytes && state == State.OPEN) {
+        awaitTaken(sent);
+      } else {
+        sent.get(timing.goneAfter().toMillis(), TimeUnit.MILLISECONDS);
+      }
       lastSentNanos = System.nanoTime();
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
@@ -581,6 +710,21 @@ public final class Session {
     }
   }
 
+  /** Waits as long as it takes: the liveness check ends the session when the other side is no longer heard. */
+  private void awaitTaken(CompletableFuture<Void> sent) throws InterruptedException, ExecutionException {
+    long look = Math.min(1_000, timing.goneAfter().toMillis());
+    while (true) {
+      try {
+        sent.get(look, TimeUnit.MILLISECONDS);
+        return;
+      } catch (TimeoutException e) {
+        if (state == State.CLOSED) {
+          throw new SessionClosed(closeReason);
+        }
+      }
+    }
+  }
+
   private void checkLiveness() {
     if (state == State.CLOSED) {
       return;
@@ -591,7 +735,7 @@ public final class Session {
       close(PairingWords.notPaired(purpose, null));
     } else if (state != State.OPEN && now - startedNanos > gone) {
       finish("the handshake did not finish within " + seconds(timing.goneAfter()));
-    } else if (now - lastReceivedNanos > gone) {
+    } else if (!readerHeld && now - lastReceivedNanos > gone) {
       finish("the other side is gone: nothing heard for " + seconds(timing.goneAfter()));
     } else if (state == State.OPEN && now - lastSentNanos > timing.pingAfter().toNanos() && !sendLock.isLocked()) {
       // never written on this thread: on a link that takes nothing the ping waits, and this check must go on meanwhile

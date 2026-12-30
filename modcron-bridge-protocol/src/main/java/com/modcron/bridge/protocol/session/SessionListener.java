@@ -3,6 +3,7 @@ package com.modcron.bridge.protocol.session;
 import com.modcron.bridge.protocol.Chunk;
 import com.modcron.bridge.protocol.Frame;
 import com.modcron.bridge.protocol.Frame.Hello;
+import java.nio.ByteBuffer;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -105,6 +106,30 @@ public interface SessionListener {
    * @param chunk the chunk
    */
   void chunk(Session session, Chunk chunk);
+
+  /**
+   * Bytes arrived, in the order sent; only in a session whose purpose carries bytes
+   * ({@link com.modcron.bridge.protocol.pairing.Purpose.Carries#BYTES}). Until this returns, nothing more is read from
+   * the connection, which holds back the other side; it may take as long as it needs, and that time is not counted as
+   * silence of the other side. When the session closes meanwhile, {@link #closed} comes on another thread. The default
+   * closes the session in words.
+   *
+   * @param session the session
+   * @param data the bytes; they may be kept
+   */
+  default void bytes(Session session, ByteBuffer data) {
+    session.close("this side takes no bytes");
+  }
+
+  /**
+   * The other side has sent its last bytes ({@link Session#sendEnd()}); this side may go on sending its own. Only in a
+   * session whose purpose carries bytes. The default closes the session in words.
+   *
+   * @param session the session
+   */
+  default void end(Session session) {
+    session.close("this side takes no bytes");
+  }
 
   /**
    * The session is over. Called once, whether it opened or not, and not before {@link #opened} has returned when it

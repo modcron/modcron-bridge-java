@@ -86,6 +86,10 @@ _Avoid_: client, transport
 it until it is over, so that a side that stops leaves none behind.
 _Avoid_: server, listener
 
+**Stream of bytes** — What a session carries whose purpose is not messages but bytes: one stream each way, in order,
+without messages, names or acknowledgements. A reader that takes its time holds the sender back.
+_Avoid_: channel, tunnel
+
 **Hop** — One place a message passed, kept in its history: which side, which node or event, and when.
 
 **Message id** — Every message's unique id. A side remembers the ids it took for 24 hours and acknowledges a repeat

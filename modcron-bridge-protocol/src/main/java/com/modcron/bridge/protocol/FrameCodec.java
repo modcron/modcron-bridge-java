@@ -23,11 +23,18 @@ public final class FrameCodec {
   public static final byte JSON_PART = 0x6A;
   /** Kind byte of a binary chunk. */
   public static final byte BINARY = 0x42;
+  /** Kind byte of plain bytes, in a session whose purpose carries bytes only. */
+  public static final byte BYTES = 0x53;
+  /** Kind byte of the end of one direction's bytes, in a session whose purpose carries bytes only. */
+  public static final byte END = 0x45;
 
   /** The most JSON one transport message carries. */
   public static final int MAX_PART_BYTES = NoiseTransport.MAX_PLAINTEXT_BYTES - 1;
   /** The longest JSON part of a frame: larger data goes in attachments. A fixed rule of the protocol. */
   public static final int MAX_JSON_BYTES = 16 << 20;
+
+  /** The most plain bytes one transport message carries. */
+  public static final int MAX_BYTES_DATA_BYTES = NoiseTransport.MAX_PLAINTEXT_BYTES - 1;
 
   /** The most attachment data one chunk carries. */
   public static final int MAX_CHUNK_DATA_BYTES = NoiseTransport.MAX_PLAINTEXT_BYTES - 1 - Chunk.HEADER_BYTES;

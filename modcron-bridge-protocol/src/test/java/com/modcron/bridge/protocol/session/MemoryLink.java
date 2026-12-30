@@ -23,6 +23,13 @@ final class MemoryLink implements Link {
   volatile Runnable onStuckSend = () -> {};
   /** When set, the far end hears nothing more from this end, its close neither: a machine that is gone. */
   volatile boolean gone;
+  /**
+   * How many messages may wait for the far reader before a send waits too, as on a network whose buffers are full; the
+   * send completes once the far reader has begun one more.
+   */
+  volatile int room = Integer.MAX_VALUE;
+  private int waiting;
+  private final java.util.ArrayDeque<CompletableFuture<Void>> held = new java.util.ArrayDeque<>();
 
   static MemoryLink[] pair() {
     MemoryLink a = new MemoryLink();
@@ -65,13 +72,37 @@ final class MemoryLink implements Link {
     }
     ByteBuffer copy = ByteBuffer.allocate(message.remaining()).put(message).flip();
     tap.accept(copy.duplicate());
-    delivery.execute(() -> {
-      Session target = far;
-      if (target != null && !other.closed && !muted && !gone) {
-        target.received(copy);
+    CompletableFuture<Void> sent = new CompletableFuture<>();
+    boolean roomLeft;
+    synchronized (held) {
+      waiting++;
+      roomLeft = waiting <= room;
+      if (!roomLeft) {
+        held.add(sent);
       }
-    });
-    return CompletableFuture.completedFuture(null);
+    }
+    if (roomLeft) {
+      sent.complete(null);
+    }
+    try {
+      delivery.execute(() -> {
+        CompletableFuture<Void> next;
+        synchronized (held) {
+          waiting--;
+          next = held.poll();
+        }
+        if (next != null) {
+          next.complete(null);
+        }
+        Session target = far;
+        if (target != null && !other.closed && !muted && !gone) {
+          target.received(copy);
+        }
+      });
+    } catch (java.util.concurrent.RejectedExecutionException e) {
+      return CompletableFuture.failedFuture(new IllegalStateException("closed", e));
+    }
+    return sent;
   }
 
   @Override

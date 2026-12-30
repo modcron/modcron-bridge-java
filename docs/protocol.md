@@ -82,7 +82,8 @@ sessions carry, and the words of its refusals.
 | Messages: a bridge | `mcb1:` | `modcron-bridge` | messages, as on this page |
 
 A host may use this protocol for a purpose of its own, with a code prefix and a prologue that no other purpose has. The
-rest of this page holds for it too, but for what its sessions carry. Two purposes refuse each other:
+rest of this page holds for it too, but for what its sessions carry: messages, or [plain
+bytes](#sessions-that-carry-bytes). Two purposes refuse each other:
 
 - **A code** of another purpose is refused in words where it is pasted, before anything is sent, and ends no pairing.
 - **A connection** to a side of another purpose fails in the handshake: the prologues differ, so the connecting side
@@ -197,3 +198,23 @@ not know one ignores it.
 - **Reconnect.** The connecting side retries with backoff: 1 s, doubling to at most 60 s, with ±20 % jitter. A newer
   connection from the same pinned key replaces an older one.
 - **Offers.** A side keeps the last `offers` it received, for showing when the other side is offline.
+
+## Sessions that carry bytes
+
+A [purpose](#purposes) may carry plain bytes in place of messages. After the `hello`s such a session is one stream of
+bytes each way. Its version is 1. No bridge has such a session: in one that carries messages, the kinds below are
+unknown, as they are to every side before library 0.4.0.
+
+| Kind | Byte | Body |
+|---|---|---|
+| `S` | 0x53 | 1 to 65,518 bytes, in the order sent. No id and no offset |
+| `E` | 0x45 | Empty. The sender's last bytes have gone; the other direction goes on |
+
+- **Nothing else but** `hello`, `bye`, `ping` and `pong`, each whole in one `J` frame. Any other frame, a `j` part, an
+  `S` without bytes, or an `S` or `E` after an `E` ends the connection with a `bye` in words.
+- `maxMessageBytes` and `windowBytes` of the `hello` mean nothing here.
+- **No window.** A receiver that is not ready stops reading the connection, which holds back the sender.
+- **Liveness** is as above, with two differences. A receiver does not count the time in which it does not read as
+  silence: its 45 s begin when it reads again. A sender whose bytes are not taken waits for as long as it hears the
+  other side. So a side sends its `ping`s also while it does not read.
+- **The end.** A `bye` ends the session on purpose; a connection that ends without one was lost.

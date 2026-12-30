@@ -207,9 +207,14 @@ class BeforeReadTest {
    * library's own writer never does.
    */
   private static void sendPlaintext(Session session, byte[] json) throws Exception {
-    byte[] plaintext = new byte[json.length + 1];
-    plaintext[0] = FrameCodec.JSON;
-    System.arraycopy(json, 0, plaintext, 1, json.length);
+    sendPlaintext(session, FrameCodec.JSON, json);
+  }
+
+  /** Sends one transport message with any kind byte and body, as a side that breaks the protocol would. */
+  static void sendPlaintext(Session session, byte kind, byte[] body) throws Exception {
+    byte[] plaintext = new byte[body.length + 1];
+    plaintext[0] = kind;
+    System.arraycopy(body, 0, plaintext, 1, body.length);
     java.lang.reflect.Field lock = Session.class.getDeclaredField("sendLock");
     lock.setAccessible(true);
     java.lang.reflect.Method send = Session.class.getDeclaredMethod("sendEncrypted", byte[].class);
