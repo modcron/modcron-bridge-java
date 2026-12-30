@@ -1,6 +1,7 @@
 package com.modcron.bridge.protocol.session;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.modcron.bridge.protocol.Chunk;
 import com.modcron.bridge.protocol.Frame;
@@ -124,6 +125,79 @@ class ClosingTest {
     assertThat(sides.server().otherSideSaidBye()).isTrue();
     assertThat(sides.app().otherSideSaidBye()).isFalse();
     assertThat(sender.get(10, TimeUnit.SECONDS)).as("why the sender stopped").isEqualTo("unpaired by investor-site");
+  }
+
+  /** The other side closes as soon as it has the goodbye, before this side has: this side's own reason is told. */
+  @Test
+  void theReasonOfTheSideThatClosesIsToldAlsoWhenTheOtherSideIsQuickerToClose() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    CompletableFuture<Session> appSession = new CompletableFuture<>();
+    java.util.concurrent.atomic.AtomicBoolean closing = new java.util.concurrent.atomic.AtomicBoolean();
+    MemoryLink[] links = MemoryLink.pair();
+    Told appTold = new Told();
+    Session listening = Session.listening(new Link() {
+      @Override
+      public CompletableFuture<Void> send(ByteBuffer message) {
+        CompletableFuture<Void> sent = links[1].send(message);
+        if (closing.get()) {
+          appSession.join().linkClosed("closed by the other side");
+        }
+        return sent;
+      }
+
+      @Override
+      public void close(String reason) {
+        links[1].close(reason);
+      }
+    }, app, appTold, SessionTest.hello("investor-site", Kind.APP, 1), PATIENT, scheduler, RANDOM);
+    appSession.complete(listening);
+    links[0].deliverTo(listening);
+    links[1].deliverTo(Session.connecting(links[0], server, new Told(),
+        SessionTest.hello("modcron-1", Kind.SERVER, 1), PATIENT, scheduler, RANDOM));
+    appTold.opened.get(10, TimeUnit.SECONDS);
+    closing.set(true);
+    listening.close("the app is stopping");
+    assertThat(appTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("the app is stopping");
+    assertThat(appTold.heard).containsExactly("opened", "closed");
+  }
+
+  /** The session ends just as a send goes to the link, and the link leaves that send unanswered: it ends too. */
+  @Test
+  void aSendThatTheLinkLeavesUnansweredEndsWithTheSession() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    CompletableFuture<Session> appSession = new CompletableFuture<>();
+    java.util.concurrent.atomic.AtomicBoolean ending = new java.util.concurrent.atomic.AtomicBoolean();
+    MemoryLink[] links = MemoryLink.pair();
+    Told appTold = new Told();
+    Session listening = Session.listening(new Link() {
+      @Override
+      public CompletableFuture<Void> send(ByteBuffer message) {
+        if (ending.get()) {
+          appSession.join().linkClosed("gone");
+          return new CompletableFuture<>();
+        }
+        return links[1].send(message);
+      }
+
+      @Override
+      public void close(String reason) {
+        links[1].close(reason);
+      }
+    }, app, appTold, SessionTest.hello("investor-site", Kind.APP, 1), PATIENT, scheduler, RANDOM);
+    appSession.complete(listening);
+    links[0].deliverTo(listening);
+    links[1].deliverTo(Session.connecting(links[0], server, new Told(),
+        SessionTest.hello("modcron-1", Kind.SERVER, 1), PATIENT, scheduler, RANDOM));
+    appTold.opened.get(10, TimeUnit.SECONDS);
+    ending.set(true);
+    CompletableFuture<Void> sending = CompletableFuture.runAsync(
+        () -> listening.send(new Frame.Withdraw(UUID.randomUUID())));
+    assertThatThrownBy(() -> sending.get(10, TimeUnit.SECONDS)).hasCauseInstanceOf(SessionClosed.class)
+        .hasRootCauseMessage("the connection closed: gone");
   }
 
   @Test

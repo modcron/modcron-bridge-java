@@ -163,7 +163,8 @@ public final class Session {
    * @param scheduler looks whether it is time for a ping, or the other side is silent
    * @param random for the ephemeral key
    * @param executor runs what may wait for the connection: pings, pongs, the bye, and the end of a session whose other
-   *     side is silent. A task must not wait there for another, so not a bounded pool; ordinary threads, not virtual ones
+   *     side is silent. A task must not wait there for another, so not a bounded pool; ordinary threads, not virtual
+   *     ones
    * @return the session
    */
   public static Session connecting(Link link, Pairing pairing, SessionListener listener, Hello ownHello,
@@ -202,7 +203,8 @@ public final class Session {
    * @param scheduler looks whether it is time for a ping, or the other side is silent
    * @param random for the ephemeral key
    * @param executor runs what may wait for the connection: pings, pongs, the bye, and the end of a session whose other
-   *     side is silent. A task must not wait there for another, so not a bounded pool; ordinary threads, not virtual ones
+   *     side is silent. A task must not wait there for another, so not a bounded pool; ordinary threads, not virtual
+   *     ones
    * @return the session
    */
   public static Session listening(Link link, Pairing pairing, SessionListener listener, Hello ownHello,
@@ -624,7 +626,9 @@ public final class Session {
    * @param reason why, as the WebSocket library says, or null
    */
   public void linkClosed(String reason) {
-    finish(byeReason != null ? byeReason
+    String own = closing;
+    // this side is closing on another thread, and the other side was quicker: what is told is why this side closed
+    finish(byeReason != null ? byeReason : own != null ? own
         : reason == null || reason.isBlank() ? "the connection closed" : "the connection closed: " + reason);
   }
 
@@ -785,11 +789,7 @@ public final class Session {
         throw new SessionClosed(closeReason);
       }
       CompletableFuture<Void> sent = link.send(ByteBuffer.wrap(message));
-      if (carriesBytes && state == State.OPEN) {
-        awaitTaken(sent);
-      } else {
-        sent.get(timing.goneAfter().toMillis(), TimeUnit.MILLISECONDS);
-      }
+      awaitTaken(sent);
       lastSentNanos = System.nanoTime();
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
@@ -806,16 +806,26 @@ public final class Session {
     }
   }
 
-  /** Waits as long as it takes: the liveness check ends the session when the other side is no longer heard. */
-  private void awaitTaken(CompletableFuture<Void> sent) throws InterruptedException, ExecutionException {
-    long look = Math.min(1_000, timing.goneAfter().toMillis());
+  /**
+   * Waits until the link has taken a message. Bytes wait as long as it takes, as the liveness check ends the session
+   * when the other side is no longer heard; anything else no longer than a silent link is kept. The end of the session ends
+   * the wait, also when the link leaves what it was sending as it is.
+   */
+  private void awaitTaken(CompletableFuture<Void> sent)
+      throws InterruptedException, ExecutionException, TimeoutException {
+    long gone = timing.goneAfter().toNanos();
+    long start = System.nanoTime();
     while (true) {
+      long left = carriesBytes && hasOpened ? gone : gone - (System.nanoTime() - start);
       try {
-        sent.get(look, TimeUnit.MILLISECONDS);
+        sent.get(Math.min(TimeUnit.SECONDS.toNanos(1), left), TimeUnit.NANOSECONDS);
         return;
       } catch (TimeoutException e) {
         if (state == State.CLOSED) {
           throw new SessionClosed(closeReason);
+        }
+        if (left <= TimeUnit.SECONDS.toNanos(1) && !(carriesBytes && hasOpened)) {
+          throw e;
         }
       }
     }
