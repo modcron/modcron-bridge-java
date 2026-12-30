@@ -32,7 +32,7 @@
     <spring-boot.version>4.2.1</spring-boot.version>
     <junit.version>6.1.3</junit.version>
     <assertj.version>3.27.7</assertj.version>
-    <error-prone.version>2.53.0</error-prone.version>
+    <error-prone.version>2.54.0</error-prone.version>
     <!-- the fresh-seed runs only report; they run with -Pexplore -->
     <surefire.excludedGroups>explore</surefire.excludedGroups>
     <surefire.groups></surefire.groups>
