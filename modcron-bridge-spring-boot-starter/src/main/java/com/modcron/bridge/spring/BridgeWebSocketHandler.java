@@ -139,7 +139,12 @@ public class BridgeWebSocketHandler extends BinaryWebSocketHandler {
     public void close(String reason) {
       String shortReason = reason == null ? null : reason.length() > 120 ? reason.substring(0, 120) : reason;
       if (socket instanceof StandardWebSocketSession standard) {
-        standard.getNativeSession().getUserProperties().put(TOMCAT_WRITE_LIMIT, CLOSE_LIMIT.toMillis());
+        try {
+          standard.getNativeSession().getUserProperties().put(TOMCAT_WRITE_LIMIT, CLOSE_LIMIT.toMillis());
+        } catch (RuntimeException e) {
+          // Tomcat refuses once it has closed the connection itself: there is nothing left to limit
+          LOG.log(Level.FINE, "bridge: limiting the close of a connection", e);
+        }
       }
       Thread closing = Thread.ofVirtual().name("modcron-bridge-close").start(() -> {
         try {
