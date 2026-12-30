@@ -428,7 +428,12 @@ public final class Intake implements AutoCloseable {
     inflow.withdrawn.add(id);
     synchronized (this) {
       for (Worker worker : byName.values()) {
-        if (worker.queue.removeIf(w -> w.session() == session && w.msg().id().equals(id))) {
+        Work waiting = worker.queue.stream().filter(w -> w.session() == session && w.msg().id().equals(id)).findFirst()
+            .orElse(null);
+        if (waiting != null) {
+          worker.queue.remove(waiting);
+          // no worker will have it, so nobody else deletes them
+          deleteFiles(waiting.files());
           send(session, null, new Ack(id, Result.EXPIRED, "withdrawn by the caller"));
           return;
         }

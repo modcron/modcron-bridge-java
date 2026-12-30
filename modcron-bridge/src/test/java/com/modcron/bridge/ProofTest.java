@@ -550,6 +550,24 @@ class ProofTest {
     awaitTrue(() -> filesIn(incoming).isEmpty());
   }
 
+  /** A call withdrawn while it waits behind a message in its handler's hand leaves no file on the side that had it. */
+  @Test
+  void theFilesOfACallWithdrawnWhileItWaitsItsTurnAreDeleted() throws Exception {
+    pairAndStart(settings());
+    flows.holdSignups = new CountDownLatch(1);
+    app.send(new Signup(0, "a@example.com"));
+    awaitTrue(() -> flows.signupsStarted.get() == 1);
+    Path file = dir.resolve("call.bin");
+    Files.write(file, new byte[1_000]);
+    // these words come only from the other side's answer to the withdrawal, given while the handler is still held
+    assertThatThrownBy(() -> app.call("signup", new Signup(1, "b@example.com"), Duration.ofSeconds(1), Void.class,
+        new Attachment("call.bin", "application/octet-stream", file))).isInstanceOf(BridgeTimedOut.class)
+        .hasMessage("no answer within 1 second: withdrawn, never handed on");
+    assertThat(filesIn(dir.resolve("modcron").resolve("incoming"))).isEmpty();
+    assertThat(flows.signupsStarted.get()).isEqualTo(1);
+    assertThat(modcron.closeReasons()).isEmpty();
+  }
+
   /** The outbox's copy of an attachment, deleted once its message's frame was sent, still arrives whole. */
   @Test
   void anAttachmentDeletedAfterItsMessageWasSentStillArrivesWhole() throws Exception {
