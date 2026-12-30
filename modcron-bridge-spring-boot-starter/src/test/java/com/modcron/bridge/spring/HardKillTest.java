@@ -210,7 +210,7 @@ class HardKillTest {
           lines.add(parts);
         }
       }
-      return lines;
+      return List.copyOf(lines);
     } catch (IOException e) {
       throw new java.io.UncheckedIOException(e);
     }
