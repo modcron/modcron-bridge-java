@@ -86,6 +86,7 @@ public final class Session {
   private volatile boolean saidUnpaired;
   private volatile boolean refusedOtherKey;
   private volatile boolean otherSideSaidBye;
+  private volatile boolean unpairedByPinnedKey;
   private volatile String closeReason;
   private volatile long askedNanos;
   /** Whether the listener has bytes in hand: nothing is read meanwhile, so silence says nothing of the other side. */
@@ -210,10 +211,23 @@ public final class Session {
   }
 
   /**
+   * {@return whether the side whose key is pinned here said that the pairing is over} Over an open session, as
+   * {@link #otherSideUnpaired()}, or in answer to this side's connection, before the {@code hello}s: it ended the
+   * pairing while this side was away ({@link PairingKeys#endHere(String)}), and {@link #closeReason()} has its words.
+   * False for every other refusal, also by the pinned key: another version, or a side that is stopping. What to do with
+   * it is the host's to decide; a bridge does not say it before the {@code hello}s. Set before the listener hears that
+   * the session closed.
+   */
+  public boolean unpairedByPinnedKey() {
+    return unpairedByPinnedKey;
+  }
+
+  /**
    * {@return whether this side said, over this open session, that it has unpaired} True once its {@code bye} with
    * {@code unpaired} went out, set before the listener hears that the session closed, on whichever thread it hears
    * it: the side forgets its keys then, after the other side was told. False again when the {@code bye} could not be
-   * sent.
+   * sent. True also when a pairing ended here earlier was said to the other side as its connection was refused
+   * ({@link PairingKeys#endHere(String)}).
    */
   public boolean saidUnpaired() {
     return saidUnpaired;
@@ -548,8 +562,13 @@ public final class Session {
       verdict = pairing.check(otherStaticKey);
       switch (verdict) {
         case Pairing.Verdict.Refuse refuse -> {
-          refusedOtherKey = true;
-          close(refuse.words());
+          String ended = pairing.endedWords(otherStaticKey);
+          if (ended == null) {
+            refusedOtherKey = true;
+            close(refuse.words());
+          } else {
+            close(ended, true);
+          }
         }
         case Pairing.Verdict.Paste paste -> send(withToken(paste.token()));
         case Pairing.Verdict.Pinned pinned -> send(ownHello);
@@ -571,6 +590,8 @@ public final class Session {
         byeReason = bye.reason() == null || bye.reason().isBlank() ? "the other side closed" : bye.reason();
         // only over an open session is the sender known to hold the pinned key: anyone else could unpair this side
         otherSideUnpaired = bye.unpaired() && state == State.OPEN;
+        // the handshake has proved the key: said before the hellos too, it is the pinned side that says it
+        unpairedByPinnedKey = bye.unpaired() && (state == State.OPEN || verdict instanceof Pairing.Verdict.Pinned);
         otherSideSaidBye = true;
         finish(byeReason);
       }

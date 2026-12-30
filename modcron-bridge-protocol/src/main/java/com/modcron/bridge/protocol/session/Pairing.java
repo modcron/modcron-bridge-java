@@ -26,6 +26,18 @@ public interface Pairing {
   Verdict check(byte[] otherStaticKey);
 
   /**
+   * For a key that {@link #check} refuses: the words for a side whose pairing was ended here while it was away. They go
+   * out in a {@code bye} that says {@code unpaired}. Only the key that was pinned gets them. A bridge does not use
+   * this.
+   *
+   * @param otherStaticKey the other side's public key
+   * @return the words, or null to refuse it as any other
+   */
+  default String endedWords(byte[] otherStaticKey) {
+    return null;
+  }
+
+  /**
    * As maker, on a first connection: checks the token the paster sent in its {@code hello}, and if it is right, pins
    * the paster's key and spends the token.
    *
