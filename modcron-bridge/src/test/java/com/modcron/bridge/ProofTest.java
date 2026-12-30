@@ -415,24 +415,111 @@ class ProofTest {
         .noneMatch(r -> r.contains("protocol broken")).noneMatch(r -> r.contains(good.toString()));
   }
 
+  /** The outbox's copy disappears before its message is sent (a disk tidied by hand, say). */
   @Test
   void aMessageWhoseAttachmentIsGoneFailsAloneInWordsAndTheConnectionCarriesOn() throws Exception {
+    failsAloneBeforeAnyOfItIsSent(Files::delete, "not sent: its attachment spoilt.bin is gone");
+  }
+
+  @Test
+  void aMessageWhoseAttachmentIsCutShortBeforeItIsSentFailsAloneInWordsAndTheConnectionCarriesOn() throws Exception {
+    failsAloneBeforeAnyOfItIsSent(ProofTest::cutShort,
+        "not sent: its attachment spoilt.bin is shorter than when it was attached");
+  }
+
+  /** Something done to a file. */
+  private interface Spoiling {
+    void spoil(Path file) throws java.io.IOException;
+  }
+
+  /** Spoils the outbox's copy of an attachment while the other side is away, and looks at what is sent after that. */
+  private void failsAloneBeforeAnyOfItIsSent(Spoiling spoiling, String words) throws Exception {
     pairAndStart(settings());
+    List<String> givenUp = new CopyOnWriteArrayList<>();
+    app.addListener(new BridgeListener() {
+      @Override
+      public void givenUp(UUID messageId, String name, String why) {
+        givenUp.add(messageId + " " + name + ": " + why);
+      }
+    });
     modcron.close();
     awaitTrue(() -> !app.status().isUp());
     Path file = dir.resolve("doc.bin");
     Files.write(file, new byte[50_000]);
-    UUID gone = app.send(new Document("gone"), new Attachment("gone.bin", "application/octet-stream", file));
-    app.send(new Document("fine"), new Attachment("fine.bin", "application/octet-stream", file));
-    // the outbox's copy of the first one's attachment disappears (a disk tidied by hand, say)
-    Files.delete(dir.resolve("app").resolve("outbox").resolve("att").resolve(gone + "-0"));
+    UUID spoilt = app.send(new Document("spoilt"), new Attachment("spoilt.bin", "application/octet-stream", file));
+    UUID fine = app.send(new Document("fine"), new Attachment("fine.bin", "application/octet-stream", file));
+    spoiling.spoil(dir.resolve("app").resolve("outbox").resolve("att").resolve(spoilt + "-0"));
     modcron = standIn(settings());
+    List<String> frames = new CopyOnWriteArrayList<>();
+    modcron.refuseBeforeReading(json -> {
+      frames.add(new String(json, java.nio.charset.StandardCharsets.UTF_8));
+      return null;
+    });
     modcron.start();
-    awaitTrue(() -> flows.documents.stream().anyMatch(d -> d.startsWith("fine.bin")));
-    assertThat(flows.documents).noneMatch(d -> d.startsWith("gone.bin"));
-    awaitTrue(() -> app.status().counts().failed() == 1);
-    assertThat(modcron.closeReasons()).noneMatch(r -> r.contains("failed while sending"));
+    awaitTrue(() -> app.status().counts().waiting() == 0);
+    assertThat(givenUp).containsExactly(spoilt + " document: " + words);
+    assertThat(flows.documents).containsExactly("fine.bin 50000 " + sha256(file));
+    assertThat(frames).anyMatch(f -> f.contains(fine.toString())).noneMatch(f -> f.contains(spoilt.toString()));
+    assertThat(modcron.chunksOf(spoilt)).isZero();
+    assertThat(app.status().counts().failed()).isEqualTo(1);
+    assertThat(modcron.closeReasons()).isEmpty();
     assertThat(app.status().isUp()).isTrue();
+  }
+
+  /**
+   * A message whose second attachment is gone fails with its first one opened already: none of these files stays open,
+   * or an app would run out of them. Open files are read from {@code /proc}, so only where there is one.
+   */
+  @Test
+  void filesOpenedForMessagesThatFailAreClosedAgain() throws Exception {
+    org.assertj.core.api.Assumptions.assumeThat(Path.of("/proc/self/fd")).isDirectory();
+    pairAndStart(settings());
+    modcron.close();
+    awaitTrue(() -> !app.status().isUp());
+    Path kept = dir.resolve("app").resolve("outbox").resolve("att").toRealPath();
+    Path file = dir.resolve("doc.bin");
+    Files.write(file, new byte[1_000]);
+    int messages = 50;
+    for (int i = 0; i < messages; i++) {
+      UUID id = app.send(new Document("spoilt"), new Attachment("one.bin", "application/octet-stream", file),
+          new Attachment("two.bin", "application/octet-stream", file));
+      Files.delete(kept.resolve(id + "-1"));
+    }
+    app.send(new Document("fine"), new Attachment("fine.bin", "application/octet-stream", file));
+    modcron = standIn(settings());
+    // looked at while the last message is being sent: its own file is open then, and must be the only one
+    java.util.concurrent.atomic.AtomicInteger mostOpen = new java.util.concurrent.atomic.AtomicInteger();
+    wire.holdAppMessagesUntil(() -> {
+      mostOpen.accumulateAndGet(openFilesIn(kept), Math::max);
+      return true;
+    });
+    modcron.start();
+    awaitTrue(() -> app.status().counts().waiting() == 0);
+    assertThat(app.status().counts().failed()).isEqualTo(messages);
+    assertThat(flows.documents).containsExactly("fine.bin 1000 " + sha256(file));
+    assertThat(mostOpen.get()).as("files of the outbox open at once").isEqualTo(1);
+    awaitTrue(() -> openFilesIn(kept) == 0);
+  }
+
+  /** {@return how many files of a folder this process has open, deleted ones included} */
+  private static int openFilesIn(Path folder) {
+    int open = 0;
+    for (Path descriptor : filesIn(Path.of("/proc/self/fd"))) {
+      try {
+        if (Files.readSymbolicLink(descriptor).toString().startsWith(folder + "/")) {
+          open++;
+        }
+      } catch (java.io.IOException e) {
+        // closed since it was listed
+      }
+    }
+    return open;
+  }
+
+  private static void cutShort(Path file) throws java.io.IOException {
+    try (var channel = java.nio.channels.FileChannel.open(file, java.nio.file.StandardOpenOption.WRITE)) {
+      channel.truncate(100);
+    }
   }
 
   /**
@@ -512,8 +599,8 @@ class ProofTest {
     wire.holdAppMessagesUntil(() -> {
       if (!cut.getAndSet(true)) {
         for (Path copy : filesIn(kept)) {
-          try (var channel = java.nio.channels.FileChannel.open(copy, java.nio.file.StandardOpenOption.WRITE)) {
-            channel.truncate(100);
+          try {
+            cutShort(copy);
           } catch (java.io.IOException e) {
             throw new java.io.UncheckedIOException(e);
           }
