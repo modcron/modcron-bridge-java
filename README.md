@@ -170,7 +170,9 @@ protocol module):
 - unpairing while connected said to the other side, which unpairs too and keeps its outbox for the next pairing; a
   refused key never taken as unpaired; a 0.1.0 side reads the `bye` that says so as a plain one;
 - the starter in an app with neither Spring Boot's health support nor Micrometer on its classpath (both are optional):
-  it starts, pairs and sends.
+  it starts, pairs and sends;
+- the starter on Tomcat, with another side that has stopped reading: an unpair returns and the connection is closed.
+  Not run on Jetty.
 
 `mvn verify -Pexplore -Dexplore.runs=10` runs the 100,000-message proof with fresh seeds and only reports.
 
