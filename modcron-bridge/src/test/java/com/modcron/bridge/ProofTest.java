@@ -155,6 +155,15 @@ class ProofTest {
       counted.add(check.seq());
     }
 
+    final List<Integer> heldHandedOn = new CopyOnWriteArrayList<>();
+    final CountDownLatch holdHeld = new CountDownLatch(1);
+
+    @BridgeHandler(name = "app-held", description = "Takes what it is sent once the test lets it")
+    public void appHeld(Check check) throws InterruptedException {
+      heldHandedOn.add(check.seq());
+      holdHeld.await();
+    }
+
     final List<Integer> textLengths = new CopyOnWriteArrayList<>();
 
     @BridgeHandler(name = "app-text", description = "Takes long texts")
@@ -186,6 +195,7 @@ class ProofTest {
   @AfterEach
   void stop() {
     flows.holdSignups.countDown();
+    appHandlers.holdHeld.countDown();
     if (modcron != null) {
       modcron.close();
     }
@@ -565,6 +575,31 @@ class ProofTest {
         .hasMessage("no answer within 1 second: withdrawn, never handed on");
     assertThat(filesIn(dir.resolve("modcron").resolve("incoming"))).isEmpty();
     assertThat(flows.signupsStarted.get()).isEqualTo(1);
+    assertThat(modcron.closeReasons()).isEmpty();
+  }
+
+  /**
+   * Modcron withdraws a call that waits its turn in the app: the app keeps no file of it, and once the handler is free
+   * the call is not handed on, nor answered a second time.
+   */
+  @Test
+  void aCallWithdrawnWhileItWaitsItsTurnIsAnsweredOnceAndNeverHandedOn() throws Exception {
+    pairAndStart(settings());
+    modcron.send("app-held", new Check(0));
+    awaitTrue(() -> appHandlers.heldHandedOn.contains(0));
+    Path file = dir.resolve("call.bin");
+    Files.write(file, new byte[1_000]);
+    var infos = List.of(new Frame.AttachmentInfo("call.bin", "application/octet-stream", 1_000, sha256(file)));
+    var call = modcron.callWithFiles("app-held", new Check(1), Duration.ofSeconds(1), infos, List.of(file));
+    assertThatThrownBy(() -> call.get(10, TimeUnit.SECONDS)).isInstanceOf(ExecutionException.class)
+        .hasMessageContaining("withdrawn, never handed on");
+    assertThat(filesIn(dir.resolve("app").resolve("incoming"))).isEmpty();
+    // sent after the call to the same name: once this one is acknowledged, the call's turn has passed
+    UUID later = modcron.send("app-held", new Check(2));
+    appHandlers.holdHeld.countDown();
+    awaitTrue(() -> modcron.acksSeen().stream().anyMatch(ack -> ack.id().equals(later)));
+    assertThat(appHandlers.heldHandedOn).containsExactly(0, 2);
+    assertThat(modcron.acksSeen()).filteredOn(ack -> ack.result() == Frame.Result.EXPIRED).hasSize(1);
     assertThat(modcron.closeReasons()).isEmpty();
   }
 
