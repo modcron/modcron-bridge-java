@@ -42,7 +42,7 @@ The library is in Modcron's Maven repository, `https://repo.luumo.ai/releases`, 
   <parent>
     <groupId>org.springframework.boot</groupId>
     <artifactId>spring-boot-starter-parent</artifactId>
-    <version>4.2.0</version>
+    <version>4.2.1</version>
     <relativePath/>
   </parent>
   <groupId>com.example</groupId>
