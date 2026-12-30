@@ -20,8 +20,9 @@
   </dependencies>
 
   <profiles>
-    <!-- the released 0.1.0 protocol jar, copied for the test that a 0.1.0 side ignores a compatible addition. It has
-         this module's coordinates, so it cannot be a dependency. Not under -Dpublish, which compiles no tests. -->
+    <!-- released protocol jars, copied: 0.1.0 for the test that a 0.1.0 side ignores a compatible addition, 0.3.2 and
+         0.3.3 for the tests of old and new sides across a connection. They have this module's coordinates, so they
+         cannot be dependencies, and while this build has the version of one of them that test would get this build's. Not under -Dpublish, which compiles no tests. -->
     <profile>
       <id>released-protocol</id>
       <activation>
@@ -46,6 +47,18 @@
                       <version>0.1.0</version>
                       <destFileName>modcron-bridge-protocol-0.1.0.jar</destFileName>
                     </artifactItem>
+                    <artifactItem>
+                      <groupId>com.modcron</groupId>
+                      <artifactId>modcron-bridge-protocol</artifactId>
+                      <version>0.3.2</version>
+                      <destFileName>modcron-bridge-protocol-0.3.2.jar</destFileName>
+                    </artifactItem>
+                    <artifactItem>
+                      <groupId>com.modcron</groupId>
+                      <artifactId>modcron-bridge-protocol</artifactId>
+                      <version>0.3.3</version>
+                      <destFileName>modcron-bridge-protocol-0.3.3.jar</destFileName>
+                    </artifactItem>
                   </artifactItems>
                   <outputDirectory>${project.build.directory}/released</outputDirectory>
                 </configuration>
@@ -58,6 +71,7 @@
             <configuration>
               <systemPropertyVariables>
                 <released.protocol.jar>${project.build.directory}/released/modcron-bridge-protocol-0.1.0.jar</released.protocol.jar>
+                <released.protocol.dir>${project.build.directory}/released</released.protocol.dir>
               </systemPropertyVariables>
             </configuration>
           </plugin>

@@ -9,6 +9,8 @@ After that, a change is one of two kinds:
   ignores it.
 - **Everything else** (a new frame, a field changed or removed, a rule changed) raises the version.
 
+Versions count per [purpose](#purposes). This page describes a bridge, whose purpose is messages; it is at version 1.
+
 The parts marked **frozen** never change but by a compatible addition, so that sides of any two versions can always
 tell each other so in words.
 
@@ -70,11 +72,29 @@ learns it only when its connections are refused as above, and stays paired (and 
 refused key never unpairs a side, or anyone who can reach it could. A side that connects stops dialling while it has
 neither a pinned key nor a pairing code.
 
+## Purposes
+
+What a pairing is for is its **purpose**. It decides how its codes begin, the prologue of its handshake, what its
+sessions carry, and the words of its refusals.
+
+| Purpose | Code begins | Prologue | Carries |
+|---|---|---|---|
+| Messages: a bridge | `mcb1:` | `modcron-bridge` | messages, as on this page |
+
+A host may use this protocol for a purpose of its own, with a code prefix and a prologue that no other purpose has. The
+rest of this page holds for it too, but for what its sessions carry. Two purposes refuse each other:
+
+- **A code** of another purpose is refused in words where it is pasted, before anything is sent, and ends no pairing.
+- **A connection** to a side of another purpose fails in the handshake: the prologues differ, so the connecting side
+  cannot decrypt the second handshake message. It closes, and no `bye` can be sent.
+
+Every side before library 0.4.0 has the messages purpose, and nothing about it has changed.
+
 ## Transport and encryption (frozen)
 
 A WebSocket carries binary messages only. Inside it runs **Noise** with the pattern
 `Noise_XX_25519_ChaChaPoly_SHA256` (Noise Protocol Framework, revision 34) and the prologue `modcron-bridge`
-(14 bytes, ASCII). The prologue carries no version, so that a version mismatch can be refused in words:
+(14 bytes, ASCII), or that of another [purpose](#purposes). The prologue carries no version, so that a version mismatch can be refused in words:
 
 1. connecting side → `e`
 2. listening side → `e, ee, s, es`

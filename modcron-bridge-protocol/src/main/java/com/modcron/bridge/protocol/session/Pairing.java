@@ -2,12 +2,18 @@ package com.modcron.bridge.protocol.session;
 
 import com.modcron.bridge.protocol.Frame.Hello;
 import com.modcron.bridge.protocol.noise.X25519KeyPair;
+import com.modcron.bridge.protocol.pairing.Purpose;
 
 /**
  * This side's pairing as a session needs it: its own key pair, and the decisions about the other side's key. The
  * library and the Modcron plugin each keep pairings their own way and implement this.
  */
 public interface Pairing {
+  /** {@return what this pairing is for: a bridge's messages, unless told otherwise} */
+  default Purpose purpose() {
+    return Purpose.MESSAGES;
+  }
+
   /** {@return this side's key pair for this pairing} */
   X25519KeyPair ownKeys();
 

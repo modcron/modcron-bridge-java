@@ -11,8 +11,8 @@ import com.modcron.bridge.protocol.ProtocolViolation;
 import com.modcron.bridge.protocol.noise.NoiseHandshake;
 import com.modcron.bridge.protocol.noise.NoiseTransport;
 import com.modcron.bridge.protocol.pairing.PairingWords;
+import com.modcron.bridge.protocol.pairing.Purpose;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
@@ -34,12 +34,14 @@ import java.util.logging.Logger;
  * time; {@link #send(Frame)} and {@link #send(Chunk)} may be called by any thread.
  */
 public final class Session {
-  /** The protocol version this code speaks. */
+  /** The protocol version this code speaks. Versions count per {@link Purpose}; each is at 1. */
   public static final int PROTOCOL_VERSION = 1;
 
-  /** The Noise prologue. It carries no version, so that a mismatch can be refused in words. */
-  public static final byte[] PROLOGUE = "modcron-bridge".getBytes(StandardCharsets.US_ASCII);
-
+  /**
+   * The Noise prologue of a bridge ({@link Purpose#MESSAGES}); a session uses that of its pairing's purpose. It carries
+   * no version, so that a mismatch can be refused in words.
+   */
+  public static final byte[] PROLOGUE = Purpose.MESSAGES.prologueBytes();
 
   private static final Logger LOG = Logger.getLogger(Session.class.getName());
   /**
@@ -57,6 +59,7 @@ public final class Session {
   private static final Duration ASK_LIMIT = Duration.ofSeconds(5);
 
   private final Pairing pairing;
+  private final Purpose purpose;
   private final SessionListener listener;
   private final Hello ownHello;
   private final Timing timing;
@@ -96,12 +99,13 @@ public final class Session {
     this.connecting = connecting;
     this.link = link;
     this.pairing = pairing;
+    this.purpose = pairing.purpose();
     this.listener = listener;
     this.ownHello = ownHello;
     this.timing = timing;
     this.handshake = connecting
-        ? NoiseHandshake.initiator(PROLOGUE, pairing.ownKeys(), random)
-        : NoiseHandshake.responder(PROLOGUE, pairing.ownKeys(), random);
+        ? NoiseHandshake.initiator(purpose.prologueBytes(), pairing.ownKeys(), random)
+        : NoiseHandshake.responder(purpose.prologueBytes(), pairing.ownKeys(), random);
     this.reader = new FrameCodec.Reader(FrameCodec.MAX_JSON_BYTES);
     this.startedNanos = System.nanoTime();
     this.lastSentNanos = startedNanos;
@@ -364,7 +368,9 @@ public final class Session {
         }
       }
     } catch (ProtocolViolation e) {
-      close("protocol broken: " + e.getMessage());
+      // the first message that is checked: it fails when the other side speaks for another purpose
+      close("protocol broken: " + e.getMessage() + (connecting && state == State.HANDSHAKE
+          ? ". Check the address: what listens there may be for something else" : ""));
     } catch (SessionClosed e) {
       // a send refused because this side is closing on another thread: that thread says the bye and ends the session
       if (closing == null) {
@@ -522,8 +528,8 @@ public final class Session {
     String older = otherNewer ? ownHello.name() : other.name();
     int newerVersion = Math.max(other.protocol(), PROTOCOL_VERSION);
     int olderVersion = Math.min(other.protocol(), PROTOCOL_VERSION);
-    return newer + " speaks bridge protocol " + newerVersion + "; " + older + " speaks " + olderVersion + ": update "
-        + older;
+    String speaks = " speaks " + purpose.words().protocol() + " ";
+    return newer + speaks + newerVersion + "; " + older + " speaks " + olderVersion + ": update " + older;
   }
 
   private Hello withToken(String token) {
@@ -582,7 +588,7 @@ public final class Session {
     long now = System.nanoTime();
     long gone = timing.goneAfter().toNanos();
     if (askedNanos != 0 && state == State.HELLO && now - askedNanos > Math.min(gone / 2, ASK_LIMIT.toNanos())) {
-      close(PairingWords.NOT_PAIRED);
+      close(PairingWords.notPaired(purpose, null));
     } else if (state != State.OPEN && now - startedNanos > gone) {
       finish("the handshake did not finish within " + seconds(timing.goneAfter()));
     } else if (now - lastReceivedNanos > gone) {

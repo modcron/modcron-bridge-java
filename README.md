@@ -149,9 +149,9 @@ in [GLOSSARY.md](GLOSSARY.md).
 
 Builds with Java 21 or newer and Maven: `mvn verify`. The tests run on Java 21 and Java 27; on 21 three checks of the
 doc comments (one in each module) are skipped, because its javac does not have that lint.
-Error Prone and javadoc run at zero warnings. One test reads frames with the released 0.1.0 protocol jar, which the
-build copies from your Maven repositories: an offline build (`-o`) needs `com.modcron:modcron-bridge-protocol:0.1.0` in
-the local repository first.
+Error Prone and javadoc run at zero warnings. Some tests use released protocol jars, which the build
+copies from your Maven repositories: an offline build (`-o`) needs `com.modcron:modcron-bridge-protocol` 0.1.0, 0.3.2
+and 0.3.3 in the local repository first.
 
 The tests are the proof, with fixed seeds, against a stand-in Modcron in test scope (a connecting side built on the
 protocol module):
@@ -170,6 +170,7 @@ protocol module):
 - 5,000 events through a day offline (the clock sped up), a full outbox refused in words, and a message given up 24
   hours after it was first sent;
 - version mismatch refused in words both ways; an unpaired key refused;
+- the released protocol modules 0.3.2 and 0.3.3 against this one, each connecting and listening, each making the code;
 - unpairing while connected said to the other side, which unpairs too and keeps its outbox for the next pairing; a
   refused key never taken as unpaired; a 0.1.0 side reads the `bye` that says so as a plain one;
 - the starter in an app with neither Spring Boot's health support nor Micrometer on its classpath (both are optional):

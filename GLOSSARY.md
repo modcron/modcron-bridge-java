@@ -29,6 +29,10 @@ listens), a one-time token, the maker's key fingerprint and its name. Valid 10 m
 that has been used or has run out is refused in words, on the side that pasted it: already used or expired.
 _Avoid_: invite, token (the token is one part of it)
 
+**Purpose** — What a pairing is for. It decides how its codes begin, the prologue of its handshake, what its sessions
+carry and the words of its refusals; two purposes refuse each other. A bridge's purpose is **messages**.
+_Avoid_: kind (a side's kind is server or app), mode, type
+
 **Pairing page** — The app's small admin page that shows the bridge's state and makes a pairing code. Open only to
 whom the app says is admin.
 _Avoid_: pairing endpoint, setup page
