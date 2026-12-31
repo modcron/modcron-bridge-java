@@ -49,6 +49,8 @@ class HardKillTest {
   static final int EVENTS = 30_000;
   static final int SENDS = 10_000;
   static final int KILLS = 2;
+  /** Longer than a silent connection is kept (45 s) and made again. */
+  static final Duration STANDSTILL = Duration.ofSeconds(90);
 
   /** The stand-in's flows: what it took, in order, with message ids. */
   public static final class Flows {
@@ -129,7 +131,7 @@ class HardKillTest {
     List<String> killedAt = new ArrayList<>();
     while (kills < KILLS) {
       int threshold = EVENTS * (kills + 1) / (KILLS + 1) + random.nextInt(EVENTS / 10);
-      await(() -> flows.size("signup") >= threshold, 120);
+      awaitArrivals(() -> flows.size("signup") >= threshold);
       Thread.sleep(random.nextInt(300));
       killedAt.add("signup " + flows.size("signup") + ", visit " + flows.size("visit") + ", sends "
           + journal().size());
@@ -137,8 +139,8 @@ class HardKillTest {
       kills++;
       startApp();
     }
-    await(() -> distinct(flows.seqs.get("signup")) == EVENTS && distinct(flows.seqs.get("visit")) == EVENTS
-        && distinctSeqs(journal()) == SENDS && modcron.waiting() == 0, 180);
+    awaitArrivals(() -> distinct(flows.seqs.get("signup")) == EVENTS && distinct(flows.seqs.get("visit")) == EVENTS
+        && distinctSeqs(journal()) == SENDS && modcron.waiting() == 0);
     app.destroyForcibly().waitFor();
     app = null;
     sender.join();
@@ -252,6 +254,31 @@ class HardKillTest {
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new IOException(e);
+    }
+  }
+
+  /**
+   * Waits for as long as messages go on arriving, however slowly the machine runs: it fails when none has for
+   * {@link #STANDSTILL}. Counted are the different numbers that have arrived, both ways, so that a message handed on
+   * again and again is no arrival, and the wait ends at the latest when all are there.
+   */
+  private void awaitArrivals(BooleanSupplier condition) throws Exception {
+    int arrived = -1;
+    long last = System.nanoTime();
+    while (!condition.getAsBoolean()) {
+      if (!app.isAlive()) {
+        throw new AssertionError("the app stopped on its own:\n" + logTail());
+      }
+      int now = distinct(flows.seqs.get("signup")) + distinct(flows.seqs.get("visit")) + distinctSeqs(journal());
+      if (now > arrived) {
+        arrived = now;
+        last = System.nanoTime();
+      } else if (System.nanoTime() - last > STANDSTILL.toNanos()) {
+        throw new AssertionError("nothing more arrived for " + STANDSTILL.toSeconds() + " s: signup "
+            + distinct(flows.seqs.get("signup")) + ", visit " + distinct(flows.seqs.get("visit")) + ", sends "
+            + distinctSeqs(journal()) + ", waiting at Modcron " + modcron.waiting() + "; app log tail:\n" + logTail());
+      }
+      Thread.sleep(200);
     }
   }
 
