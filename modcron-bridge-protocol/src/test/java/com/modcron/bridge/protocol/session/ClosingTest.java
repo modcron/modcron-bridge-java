@@ -189,6 +189,145 @@ class ClosingTest {
     sending.join(10_000);
   }
 
+  /** A connection whose messages, from when the test says so, wait before they go: one for the test, or each a moment. */
+  private static final class HeldLink implements Link {
+    final MemoryLink to;
+    final CountDownLatch holding = new CountDownLatch(1);
+    volatile Duration hold = Duration.ZERO;
+    /** Holds the next message until it is opened. */
+    final java.util.concurrent.atomic.AtomicReference<CountDownLatch> next =
+        new java.util.concurrent.atomic.AtomicReference<>();
+
+    HeldLink(MemoryLink to) {
+      this.to = to;
+    }
+
+    @Override
+    public CompletableFuture<Void> send(ByteBuffer message) {
+      CountDownLatch until = next.getAndSet(null);
+      if (until != null || !hold.isZero()) {
+        holding.countDown();
+        try {
+          if (until != null) {
+            assertThat(until.await(10, TimeUnit.SECONDS)).isTrue();
+          } else {
+            Thread.sleep(hold.toMillis());
+          }
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+      }
+      return to.send(message);
+    }
+
+    @Override
+    public void close(String reason) {
+      to.close(reason);
+    }
+  }
+
+  /** The reading thread's own send is refused because this side is closing: the goodbye still goes, and is heard. */
+  @Test
+  void aSendRefusedOnTheReadingThreadLeavesTheGoodbyeToTheThreadThatCloses() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    CompletableFuture<Thread> reading = new CompletableFuture<>();
+    Told appTold = new Told() {
+      @Override
+      public void frame(Session session, Frame frame) {
+        reading.complete(Thread.currentThread());
+        session.send(new Frame.Withdraw(UUID.randomUUID()));
+      }
+    };
+    Told serverTold = new Told();
+    MemoryLink[] links = MemoryLink.pair();
+    HeldLink held = new HeldLink(links[1]);
+    Session listening = Session.listening(held, app, appTold, SessionTest.hello("investor-site", Kind.APP, 1), PATIENT,
+        scheduler, RANDOM);
+    links[0].deliverTo(listening);
+    Session connecting = Session.connecting(links[0], server, serverTold,
+        SessionTest.hello("modcron-1", Kind.SERVER, 1), PATIENT, scheduler, RANDOM);
+    links[1].deliverTo(connecting);
+    appTold.opened.get(10, TimeUnit.SECONDS);
+    serverTold.opened.get(10, TimeUnit.SECONDS);
+
+    // one send is under way; behind it wait, in this order, the reading thread's and the close
+    CountDownLatch goOn = new CountDownLatch(1);
+    held.next.set(goOn);
+    held.hold = Duration.ofMillis(300);
+    Thread first = Thread.ofPlatform().daemon().start(() -> listening.send(new Frame.Withdraw(UUID.randomUUID())));
+    assertThat(held.holding.await(10, TimeUnit.SECONDS)).isTrue();
+    connecting.send(new Frame.Withdraw(UUID.randomUUID()));
+    awaitState(reading.get(10, TimeUnit.SECONDS), Thread.State.WAITING);
+    Thread closing = Thread.ofPlatform().daemon().start(() -> listening.close("the app is stopping"));
+    awaitState(closing, Thread.State.TIMED_WAITING);
+    goOn.countDown();
+
+    assertThat(serverTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("the app is stopping");
+    assertThat(connecting.otherSideSaidBye()).isTrue();
+    assertThat(appTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("the app is stopping");
+    assertThat(appTold.heard).containsExactly("opened", "closed");
+    first.join(10_000);
+  }
+
+  /** Closed on another thread after the other side's hello has come, and before this side has opened. */
+  @Test
+  void aSessionThatIsClosingDoesNotOpen() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    MemoryLink[] links = MemoryLink.pair();
+    HeldLink held = new HeldLink(links[0]);
+    CompletableFuture<Session> itself = new CompletableFuture<>();
+    Pairing closingAsItPairs = new Pairing() {
+      @Override
+      public com.modcron.bridge.protocol.noise.X25519KeyPair ownKeys() {
+        return server.ownKeys();
+      }
+
+      @Override
+      public Verdict check(byte[] otherStaticKey) {
+        return server.check(otherStaticKey);
+      }
+
+      @Override
+      public String acceptToken(byte[] otherStaticKey, Hello otherHello) {
+        return server.acceptToken(otherStaticKey, otherHello);
+      }
+
+      @Override
+      public String refuseUnknown(byte[] otherStaticKey, Hello otherHello) {
+        return server.refuseUnknown(otherStaticKey, otherHello);
+      }
+
+      @Override
+      public void paired(byte[] otherStaticKey, Hello otherHello) {
+        server.paired(otherStaticKey, otherHello);
+        held.hold = Duration.ofMillis(300);
+        Thread.ofPlatform().daemon().start(() -> itself.join().close("the server is stopping"));
+        try {
+          // the goodbye is on its way, and held: the session is closing and not closed
+          assertThat(held.holding.await(10, TimeUnit.SECONDS)).isTrue();
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+      }
+    };
+    Told appTold = new Told();
+    Told serverTold = new Told();
+    links[0].deliverTo(Session.listening(links[1], app, appTold, SessionTest.hello("investor-site", Kind.APP, 1),
+        PATIENT, scheduler, RANDOM));
+    Session connecting = Session.connecting(held, closingAsItPairs, serverTold,
+        SessionTest.hello("modcron-1", Kind.SERVER, 1), PATIENT, scheduler, RANDOM);
+    itself.complete(connecting);
+    links[1].deliverTo(connecting);
+
+    assertThat(serverTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("the server is stopping");
+    assertThat(appTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("the server is stopping");
+    assertThat(serverTold.heard).containsExactly("closed");
+  }
+
   private static void awaitState(Thread thread, Thread.State state) throws InterruptedException {
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
     while (thread.getState() != state && System.nanoTime() < end) {
