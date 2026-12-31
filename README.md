@@ -1,6 +1,6 @@
 # Modcron Bridge for Java
 
-**Released: 0.3.3, a beta.** New here, or an AI agent joining an app to Modcron? Start with
+**Released: 0.4.0, a beta.** New here, or an AI agent joining an app to Modcron? Start with
 [HOWTO-AGENTS.md](HOWTO-AGENTS.md): a step-by-step guide from nothing to a working bridge.
 
 How far it has been tried:
@@ -36,7 +36,7 @@ have.
 <dependency>
   <groupId>com.modcron</groupId>
   <artifactId>modcron-bridge-spring-boot-starter</artifactId>
-  <version>0.3.3</version>
+  <version>0.4.0</version>
 </dependency>
 ```
 
@@ -182,6 +182,42 @@ protocol module):
 
 ## Changes
 
+- **0.4.0:** closing in order, and additions to the protocol module.
+  - The goodbye that says why a side closes, or that it has unpaired, now reaches the other side also while this side
+    is sending chunk after chunk. Before, it could be left out when sending took more than 1
+    second. One large JSON message already under way still goes first, so on a slow connection the goodbye can still be
+    left out.
+  - Pings, their answers and closes now start on ordinary threads, no longer on virtual ones, so they do not wait for
+    virtual threads that are all in use. In a Spring Boot app the writes do too. What the web server or a Modcron server
+    itself runs on virtual threads can still wait there.
+  - A send that is under way as the connection ends now ends with it. Before, it could wait up to 45 seconds more if the
+    web server gave it no answer.
+  - A side that closes now always hears its own reason. Before, when the other side was quicker to close, it could hear
+    only that the connection closed.
+  - A failure in the check for a silent other side no longer ends the checks, and a connector goes on dialling whatever
+    fails.
+  - An app that stops now also closes a connection whose handshake is still under way.
+  - New in the protocol module: `Acceptor` holds the listening side's sessions and closes them all;
+    `Connector.onDialFailed` says why an opening failed; `Connector.once` dials one time; `Session.otherSideSaidBye`
+    tells a goodbye from a lost connection. `Session.refusedOtherKey` is now also true for a wrong token.
+  - New in the protocol module: `Session.heardAgo` says how long ago the other side was last heard;
+    `Connector.sinceLastTry`, `untilNextTry` and `tryNow`; and a host can give the executor that `Session`, `Acceptor`
+    and `Connector` run on.
+  - New in the protocol module: `Purpose`, what a pairing is for. A host that uses the protocol for something other than
+    a bridge gives it a code prefix, a prologue and words of its own; codes and connections of two purposes refuse each
+    other. A bridge is unchanged, and speaks with 0.3 as before.
+  - New in the protocol module: a session whose purpose carries bytes is one stream of plain bytes each way
+    (`Session.sendBytes`, `Session.sendEnd`, `SessionListener.bytes`, `SessionListener.end`). A reader that takes its
+    time holds the sender back and does not end the session; a side that has gone silent still ends it.
+  - New in the protocol module: `PairingKeys` keeps a pairing's keys and codes in secrets that the host supplies
+    (`PairingSecrets`): codes made and pasted, the code used last, the pinned key, and who unpaired and when. With
+    `PairingKeys.endHere` a host can also tell a side that was away that the pairing has ended
+    (`Session.unpairedByPinnedKey`); a bridge does not use that.
+  - The library now also builds with Java 21; its tests run on Java 21 and Java 27.
+  - The tests now also run against Jackson 3.3.0. The library is still built with Jackson 3.1.9.
+  - A connecting side whose handshake does not decrypt now also says to check the address.
+  - For code that takes a `PairingCode` apart with a record pattern: it has a sixth part, its `purpose`. The constructor
+    with five parts is still there.
 - **0.3.3:** fixes, mainly around sending files, unpairing and a connection being replaced.
   - Deleting a call's file once the call is sent no longer closes the connection, even if the call has timed out while
     the file is still going. Do not change the file while it is sent. A file that is cut short or cannot be read midway
