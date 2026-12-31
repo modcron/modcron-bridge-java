@@ -244,6 +244,31 @@ class DiallingTest {
     assertThat(dialler.dials).hasSize(2);
   }
 
+  /** The next try is just coming up, or waits for the host's executor: there is nothing left to bring forward. */
+  @Test
+  void tryingNowAsATryComesUpDoesNotDialTwice() throws Exception {
+    List<Runnable> notRunYet = new CopyOnWriteArrayList<>();
+    List<Boolean> triedNow = new CopyOnWriteArrayList<>();
+    java.util.concurrent.atomic.AtomicReference<Connector> itself =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    Connector connector = new Connector(ADDRESS, link -> start(link, new Quiet()), scheduler, new Random(1), dialler,
+        Duration.ofMillis(10), Duration.ofMillis(20), Duration.ofSeconds(5), task -> {
+          // on the scheduler's thread, as it hands the try over
+          triedNow.add(itself.get().tryNow());
+          notRunYet.add(task);
+        });
+    itself.set(connector);
+    connector.start();
+    awaitCount(notRunYet, 1);
+    assertThat(connector.tryNow()).as("handed over, not run yet").isFalse();
+    Thread.sleep(200);
+    assertThat(triedNow).as("while it is handed over").containsExactly(false);
+    assertThat(notRunYet).hasSize(1);
+    notRunYet.getFirst().run();
+    assertThat(dialler.dials).hasSize(1);
+    connector.close();
+  }
+
   /** The wait grows to the longest and no further; a session that opened starts it from the first again. */
   @Test
   void theWaitGrowsToTheLongestAndStartsAgainAfterASessionThatOpened() throws Exception {
@@ -335,7 +360,7 @@ class DiallingTest {
     java.lang.reflect.Field pending = Connector.class.getDeclaredField("pending");
     pending.setAccessible(true);
     ((java.util.concurrent.ScheduledFuture<?>) pending.get(connector)).cancel(false);
-    java.lang.reflect.Method attempt = Connector.class.getDeclaredMethod("attempt");
+    java.lang.reflect.Method attempt = Connector.class.getDeclaredMethod("attemptApart");
     attempt.setAccessible(true);
     attempt.invoke(connector);
   }

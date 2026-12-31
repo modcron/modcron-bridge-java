@@ -350,9 +350,11 @@ public final class Connector implements AutoCloseable {
    */
   public boolean tryNow() {
     synchronized (lock) {
-      if (stopped || pending == null || !pending.cancel(false)) {
+      if (stopped || pending == null) {
         return false;
       }
+      // one that is just coming up finds that it is no longer the pending one, or takes this one's place
+      pending.cancel(false);
       backoff = firstBackoff;
       pending = scheduler.schedule(this::attemptApart, 0, TimeUnit.MILLISECONDS);
       return true;
@@ -371,18 +373,22 @@ public final class Connector implements AutoCloseable {
 
   /** Not on the scheduler's thread: a dialler, or the first message of a session, may take time. */
   private void attemptApart() {
+    synchronized (lock) {
+      if (pending == null) {
+        // brought forward by tryNow() just as it came up: the one try has begun already
+        return;
+      }
+      pending = null;
+    }
     Apart.startOrRun(executor, this::attempt);
   }
 
   private void attempt() {
+    long number;
     synchronized (lock) {
-      pending = null;
       if (stopped) {
         return;
       }
-    }
-    long number;
-    synchronized (lock) {
       number = ++attempts;
       lastTryNanos = System.nanoTime();
     }

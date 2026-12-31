@@ -202,7 +202,77 @@ class PairingKeysTest {
     assertThat(secrets.values.values()).as("the token is not kept").noneMatch(v -> v.contains(code.token()));
     clock.now = clock.now.plus(Duration.ofHours(25));
     assertThat(keys.refuseUnknown(stranger, withToken)).isEqualTo(PairingWords.notIssuedHere("beta"));
+    // nothing to tell apart any more: a stranger is refused at once, and not waited for
+    assertThat(keys.check(stranger)).isEqualTo(new Pairing.Verdict.Refuse(PairingWords.NOT_PAIRED));
     assertThat(keys.isPaired()).isTrue();
+  }
+
+  /** What answers at the address is another server than the one that made the code. */
+  @Test
+  void aCodeIsNotUsedWithAServerThatDidNotMakeIt() throws Exception {
+    PairingKeys b = keys(new Secrets(), null);
+    PairingKeys another = keys(new Secrets(), null);
+    another.make(null, "modcron-c");
+    PairingKeys a = keys(new Secrets(), b.make(null, "modcron-b").text());
+    Pair wrong = connect(a, another, 1);
+    String words = "the other side's key does not match the pairing code: was the code pasted for another side?";
+    assertThat(wrong.atA().closed.get(10, TimeUnit.SECONDS)).isEqualTo(words);
+    assertThat(wrong.atB().closed.get(10, TimeUnit.SECONDS)).isEqualTo(words);
+    assertThat(wrong.a().refusedOtherKey()).isTrue();
+    assertThat(wrong.atA().opened).isNotDone();
+    assertThat(wrong.atB().opened).isNotDone();
+    assertThat(a.isPaired() || another.isPaired()).isFalse();
+    // the code was not spent on it: the right server still takes it
+    Pair right = connect(a, b, 1);
+    right.atA().opened.get(10, TimeUnit.SECONDS);
+    right.atB().opened.get(10, TimeUnit.SECONDS);
+    assertThat(a.isPaired() && b.isPaired()).isTrue();
+    right.a().close("done");
+  }
+
+  /** A side that says "ended" to every key that comes, as only the pinned one may. */
+  private record SayingEnded(X25519KeyPair ownKeys) implements Pairing {
+    @Override
+    public Verdict check(byte[] otherStaticKey) {
+      return new Verdict.Refuse("not paired");
+    }
+
+    @Override
+    public String endedWords(byte[] otherStaticKey) {
+      return "Ended on 'modcron-x'";
+    }
+
+    @Override
+    public String acceptToken(byte[] otherStaticKey, Hello otherHello) {
+      throw new AssertionError("no codes here");
+    }
+
+    @Override
+    public String refuseUnknown(byte[] otherStaticKey, Hello otherHello) {
+      throw new AssertionError("no codes here");
+    }
+
+    @Override
+    public void paired(byte[] otherStaticKey, Hello otherHello) {
+      throw new AssertionError("no codes here");
+    }
+  }
+
+  @Test
+  void aStrangersWordThatThePairingHasEndedIsNotTakenForThePinnedSides() throws Exception {
+    PairingKeys paired = keys(new Secrets(), null);
+    Hello withToken = new Hello(1, Kind.SERVER, "id", "alpha", "test", 1, 1, paired.make(null, "beta").token());
+    assertThat(paired.acceptToken(maker.publicKey(), withToken)).isNull();
+    PairingKeys waiting = keys(new Secrets(), null);
+    waiting.make(null, "beta");
+    for (PairingKeys keys : List.of(paired, waiting)) {
+      boolean before = keys.isPaired();
+      Pair pair = connect(keys, new SayingEnded(X25519KeyPair.generate(random)), 1);
+      assertThat(pair.atA().closed.get(10, TimeUnit.SECONDS)).isEqualTo("Ended on 'modcron-x'");
+      assertThat(pair.a().otherSideSaidBye()).isTrue();
+      assertThat(pair.a().unpairedByPinnedKey()).as("said by a stranger, paired: %s", before).isFalse();
+      assertThat(keys.isPaired()).isEqualTo(before);
+    }
   }
 
   @Test

@@ -120,6 +120,17 @@ class BridgeTest {
     ((com.modcron.bridge.protocol.session.SessionListener) listener.get(app)).opened(ended, ended.otherHello());
     assertThat(current.get(app)).isNull();
     assertThat(app.status().isUp()).isFalse();
+
+    // nor does it end the next one, which is in use by the time the late opening is told
+    modcron = new StandInModcron(StandInModcron.Settings.of("modcron-1", dir.resolve("modcron")),
+        new MemoryWire(() -> app, 50));
+    modcron.start();
+    awaitTrue(() -> app.status().isUp());
+    Session inUse = (Session) current.get(app);
+    ((com.modcron.bridge.protocol.session.SessionListener) listener.get(app)).opened(ended, ended.otherHello());
+    assertThat(current.get(app)).isSameAs(inUse);
+    assertThat(inUse.isOpen()).isTrue();
+    assertThat(app.status().isUp()).isTrue();
   }
 
   @Test
