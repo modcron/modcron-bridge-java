@@ -294,8 +294,9 @@ public final class Session {
    * {@return whether this side said, over this open session, that it has unpaired} True once its {@code bye} with
    * {@code unpaired} went out, set before the listener hears that the session closed, on whichever thread it hears
    * it: the side forgets its keys then, after the other side was told. False again when the {@code bye} could not be
-   * sent. True also when a pairing ended here earlier was said to the other side as its connection was refused
-   * ({@link PairingKeys#endHere(String)}).
+   * sent. It says that the {@code bye} went out, not that the other side read it: one sent into a connection that is
+   * just being lost may never be heard. True also when a pairing ended here earlier was said to the other side as its
+   * connection was refused ({@link PairingKeys#endHere(String)}).
    */
   public boolean saidUnpaired() {
     return saidUnpaired;
@@ -422,7 +423,9 @@ public final class Session {
   /**
    * Closes on purpose: sends {@code bye} with the reason (when the transport is up) and closes the link. From here on
    * no other send begins, so the {@code bye} waits only for the frame or chunk under way. When the connection accepts
-   * nothing more, the {@code bye} is left out after at most 2 seconds, and the log says so.
+   * nothing more, the {@code bye} is left out after at most 2 seconds, and the log says so. When another thread is
+   * already ending the session (the other side closed first), this returns at once, and can return before the listener
+   * has heard that the session closed.
    *
    * @param reason why, in words
    */
