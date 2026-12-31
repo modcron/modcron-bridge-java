@@ -269,6 +269,70 @@ class DiallingTest {
     connector.close();
   }
 
+  /** A scheduler whose tasks the test runs itself, also one that was cancelled too late to be stopped. */
+  private static final class ByHand {
+    /** What was scheduled, in order. */
+    record Task(Runnable run, long millis) {}
+
+    final List<Task> tasks = new CopyOnWriteArrayList<>();
+    final ScheduledExecutorService scheduler = (ScheduledExecutorService) java.lang.reflect.Proxy.newProxyInstance(
+        DiallingTest.class.getClassLoader(), new Class<?>[] {ScheduledExecutorService.class},
+        (proxy, method, args) -> {
+          if (!method.getName().equals("schedule") || !(args[0] instanceof Runnable run)) {
+            throw new AssertionError("not expected here: " + method);
+          }
+          tasks.add(new Task(run, ((TimeUnit) args[2]).toMillis((long) args[1])));
+          return java.lang.reflect.Proxy.newProxyInstance(DiallingTest.class.getClassLoader(),
+              new Class<?>[] {java.util.concurrent.ScheduledFuture.class},
+              (future, called, with) -> called.getName().equals("cancel") ? true : null);
+        });
+  }
+
+  /** The try was already coming up when {@code tryNow()} put another in its place: both run, and one dials. */
+  @Test
+  void aTryThatCameUpAsAnotherTookItsPlaceDialsOnceBetweenThem() {
+    ByHand byHand = new ByHand();
+    Connector connector = new Connector(ADDRESS, link -> start(link, new Quiet()), byHand.scheduler, new Random(1),
+        dialler, Duration.ofSeconds(1), Duration.ofSeconds(15), Duration.ofSeconds(5), Runnable::run);
+    connector.start();
+    assertThat(connector.tryNow()).isTrue();
+    assertThat(byHand.tasks).hasSize(2);
+    ByHand.Task old = byHand.tasks.get(0);
+    ByHand.Task inItsPlace = byHand.tasks.get(1);
+    old.run().run();
+    assertThat(dialler.dials).hasSize(1);
+    inItsPlace.run().run();
+    assertThat(dialler.dials).hasSize(1);
+    connector.close();
+  }
+
+  @Test
+  void eachWaitIsSpreadByAFifthBothWays() {
+    for (double drawn : new double[] {0, 0.5, Math.nextDown(1.0)}) {
+      ByHand byHand = new ByHand();
+      HostDialler failing = new HostDialler();
+      Connector connector = new Connector(ADDRESS, link -> start(link, new Quiet()), byHand.scheduler, new Random() {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public double nextDouble() {
+          return drawn;
+        }
+      }, failing, Duration.ofSeconds(1), Duration.ofSeconds(15), Duration.ofSeconds(5), Runnable::run);
+      connector.start();
+      List<Long> waits = new CopyOnWriteArrayList<>();
+      for (int i = 0; i < 6; i++) {
+        byHand.tasks.getLast().run().run();
+        failing.dials.getLast().completeExceptionally(new IOException("refused"));
+        waits.add(byHand.tasks.getLast().millis());
+      }
+      long percent = Math.round(80 + 40 * drawn);
+      assertThat(waits).as("drawn: %s", drawn).containsExactly(10 * percent, 20 * percent, 40 * percent, 80 * percent,
+          150 * percent, 150 * percent);
+      connector.close();
+    }
+  }
+
   /** The wait grows to the longest and no further; a session that opened starts it from the first again. */
   @Test
   void theWaitGrowsToTheLongestAndStartsAgainAfterASessionThatOpened() throws Exception {
