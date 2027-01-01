@@ -3,7 +3,6 @@ package com.modcron.bridge.protocol.session;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.modcron.bridge.protocol.pairing.Purpose;
 import java.lang.reflect.InvocationTargetException;
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -25,7 +24,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 class OldAndNewTest {
   static Stream<Arguments> everyWay() {
     List<Arguments> ways = new ArrayList<>();
-    for (String release : List.of("0.3.2", "0.3.3")) {
+    for (String release : List.of("0.3.2", "0.3.3", "0.4.0")) {
       for (boolean oldConnects : new boolean[] {true, false}) {
         for (boolean oldMakes : new boolean[] {true, false}) {
           ways.add(Arguments.of(release, oldConnects, oldMakes));
@@ -145,8 +144,8 @@ class OldAndNewTest {
         Side old = Side.of(loader, "old-side", oldConnects);
         Side now = Side.of(getClass().getClassLoader(), "new-side", !oldConnects)) {
       assertThat(old.side().getClass().getClassLoader()).isSameAs(loader);
-      assertThatThrownBy(() -> loader.loadClass(Purpose.class.getName())).as("the released jar, not this build's")
-          .isInstanceOf(ClassNotFoundException.class);
+      assertThatThrownBy(() -> loader.loadClass(Session.class.getName()).getMethod("unpairingAnswered"))
+          .as("the released jar, not this build's").isInstanceOf(NoSuchMethodException.class);
       Side maker = oldMakes ? old : now;
       Side paster = oldMakes ? now : old;
       paster.call("paste", maker.call("makeCode"));
@@ -173,6 +172,11 @@ class OldAndNewTest {
       maker.call("unpair", "unpaired by the maker");
       assertThat(paster.call("awaitClosed")).isEqualTo("unpaired by the maker");
       assertThat(paster.call("otherSideUnpaired")).isEqualTo(true);
+      // whichever of them unpaired: an old side does not answer, and an answer changes nothing for it
+      // (0.3.2 and 0.3.3 may put words before it, when the other side is quicker to close)
+      assertThat((String) maker.call("awaitClosed")).endsWith("unpaired by the maker");
+      assertThat(maker.call("otherSideUnpaired")).isEqualTo(false);
+      assertThat(now.call("awaitUnpairingAnswered")).isEqualTo(false);
 
       connect(connecting, listening, wires);
       assertThat((String) paster.call("awaitClosed")).contains("not paired");
@@ -184,7 +188,7 @@ class OldAndNewTest {
 
   /** The side of a released version refuses a code of another purpose in the words it has always had. */
   @ParameterizedTest
-  @ValueSource(strings = {"0.3.2", "0.3.3"})
+  @ValueSource(strings = {"0.3.2", "0.3.3", "0.4.0"})
   void aReleasedSideRefusesACodeOfAnotherPurposeInWords(String release) throws Exception {
     try (Released loader = new Released(release); Side old = Side.of(loader, "old-side", true)) {
       String code = PurposeTest.code(PurposeTest.OTHER).text();

@@ -14,9 +14,11 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.io.TempDir;
@@ -83,7 +85,7 @@ class OlderServerTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"0.3.2", "0.3.3"})
+  @ValueSource(strings = {"0.3.2", "0.3.3", "0.4.0"})
   void anAppOnThisLibraryWorksWithAServerOnAReleasedProtocol(String release) throws Exception {
     Path jar = PROTOCOL.resolve("released").resolve("modcron-bridge-protocol-" + release + ".jar");
     Path tests = PROTOCOL.resolve("test-classes");
@@ -98,6 +100,7 @@ class OlderServerTest {
       assertThat(server.getClass().getClassLoader()).isSameAs(loader);
       call(server, "paste", app.newPairingCode(URI.create("ws://localhost/modcron-bridge")).text());
 
+      CountDownLatch linkClosed = new CountDownLatch(1);
       AtomicReference<Session> session = new AtomicReference<>();
       session.set(app.accept(new Link() {
         @Override
@@ -110,6 +113,7 @@ class OlderServerTest {
 
         @Override
         public void close(String reason) {
+          linkClosed.countDown();
           put(toServer, () -> call(server, "linkClosed", reason));
         }
       }));
@@ -139,7 +143,12 @@ class OlderServerTest {
         }
       });
 
+      // the server does not get to it yet: a bridge waits for no answer, its connection is closed when unpair returns
+      CountDownLatch reached = new CountDownLatch(1);
+      put(toServer, () -> reached.await(10, TimeUnit.SECONDS));
       app.unpair();
+      assertThat(linkClosed.getCount()).isZero();
+      reached.countDown();
       assertThat(call(server, "awaitClosed")).isEqualTo(
           "unpaired by investor-site: make a new pairing code to pair again");
       assertThat(call(server, "otherSideUnpaired")).isEqualTo(true);

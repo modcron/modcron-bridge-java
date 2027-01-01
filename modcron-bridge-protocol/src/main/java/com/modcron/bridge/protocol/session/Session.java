@@ -20,6 +20,7 @@ import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -56,6 +57,9 @@ public final class Session {
    */
   private static final Duration BYE_LIMIT = Duration.ofSeconds(1);
 
+  /** How long a side that said it has unpaired keeps the connection for the other side's answer. */
+  private static final Duration ANSWER_LIMIT = Duration.ofSeconds(2);
+
   private enum State { HANDSHAKE, HELLO, OPEN, CLOSED }
 
   private final boolean connecting;
@@ -81,6 +85,7 @@ public final class Session {
   private final FrameCodec.Reader reader;
   private final ReentrantLock sendLock = new ReentrantLock();
   private final Object stateLock = new Object();
+  private final ScheduledExecutorService scheduler;
   private final ScheduledFuture<?> liveness;
 
   private volatile State state = State.HANDSHAKE;
@@ -97,6 +102,7 @@ public final class Session {
   private volatile boolean refusedOtherKey;
   private volatile boolean otherSideSaidBye;
   private volatile boolean unpairedByPinnedKey;
+  private final CompletableFuture<Boolean> unpairingAnswered = new CompletableFuture<>();
   private volatile String closeReason;
   private volatile long askedNanos;
   /** Whether the listener has bytes in hand: nothing is read meanwhile, so silence says nothing of the other side. */
@@ -139,6 +145,7 @@ public final class Session {
     this.listener = listener;
     this.ownHello = ownHello;
     this.timing = timing;
+    this.scheduler = scheduler;
     this.handshake = connecting
         ? NoiseHandshake.initiator(purpose.prologueBytes(), pairing.ownKeys(), random)
         : NoiseHandshake.responder(purpose.prologueBytes(), pairing.ownKeys(), random);
@@ -308,11 +315,23 @@ public final class Session {
    * {@code unpaired} went out, set before the listener hears that the session closed, on whichever thread it hears
    * it: the side forgets its keys then, after the other side was told. False again when the {@code bye} could not be
    * sent. It says that the {@code bye} went out, not that the other side read it: one sent into a connection that is
-   * just being lost may never be heard. True also when a pairing ended here earlier was said to the other side as its
-   * connection was refused ({@link PairingKeys#endHere(String)}).
+   * just being lost may never be heard; {@link #unpairingAnswered()} says whether it was. True also when a pairing
+   * ended here earlier was said to the other side as its connection was refused
+   * ({@link PairingKeys#endHere(String)}).
    */
   public boolean saidUnpaired() {
     return saidUnpaired;
+  }
+
+  /**
+   * {@return completes with whether the other side has answered that it knows of the unpairing} True only when its
+   * answer came. False when the session is over without one: this side did not say it, the connection was lost, 2
+   * seconds have passed, or the other side is of a version before 0.5.0, which does not answer. Then the other side may
+   * not know it, and a host that keeps what it has to say goes on keeping it. Complete before the listener hears that
+   * the session closed.
+   */
+  public CompletableFuture<Boolean> unpairingAnswered() {
+    return unpairingAnswered.copy();
   }
 
   /**
@@ -450,7 +469,10 @@ public final class Session {
    * Closes on purpose because this side has unpaired: sends {@code bye} with {@code unpaired} and the reason, so that
    * the other side unpairs too, and closes the link. Said only over an open session; otherwise as
    * {@link #close(String)}. When the {@code bye} is left out, {@link #saidUnpaired()} is false, and the other side
-   * learns that it was unpaired only when its next connection is refused.
+   * learns that it was unpaired only when its next connection is refused. This does not wait for the other side's
+   * answer: the session closes, and the listener hears it, when the answer comes, or after 2 seconds without one
+   * ({@link #unpairingAnswered()}). Until then nothing can be sent, and what else arrives is dropped.
+   * {@link #close(String)} closes it at once.
    *
    * @param reason why, in words (a side that does not know {@code unpaired} shows only these)
    */
@@ -462,10 +484,17 @@ public final class Session {
     if (state == State.CLOSED) {
       return;
     }
-    closing = reason == null ? "this side is closing" : reason;
+    if (!awaitsAnswer()) {
+      closing = reason == null ? "this side is closing" : reason;
+    }
     if (transport != null) {
       try {
-        if (!sayBye(new Bye(reason, unpaired)) && state != State.CLOSED) {
+        if (sayBye(new Bye(reason, unpaired), false)) {
+          if (unpaired) {
+            closeUnlessAnswered();
+            return;
+          }
+        } else if (state != State.CLOSED) {
           saidUnpaired = false;
           LOG.log(unpaired ? Level.WARNING : Level.INFO, "bridge: closed without telling the other side why, "
               + "because the connection accepted nothing more for 1 second: " + reason
@@ -479,18 +508,48 @@ public final class Session {
         Thread.currentThread().interrupt();
       }
     }
-    finish(reason);
+    finish(saidUnpaired ? closing : reason);
+  }
+
+  /** Closes the session once the answer's time is over; the answer, or the end of the connection, closes it before. */
+  private void closeUnlessAnswered() {
+    try {
+      var unused = scheduler.schedule(() -> endApart(() -> finish(closing)), ANSWER_LIMIT.toMillis(),
+          TimeUnit.MILLISECONDS);
+    } catch (RejectedExecutionException e) {
+      finish(closing); // the host is stopping: nothing would close the session later
+    }
+  }
+
+  /**
+   * Tells the side that has unpaired that this one knows it, if the connection still takes it. On the reading thread,
+   * for no longer than a goodbye may take: the other side is waiting for nothing else.
+   */
+  private void answerUnpairing(String reason) {
+    closing = reason;
+    try {
+      sayBye(new Bye(reason, true), true);
+    } catch (SessionClosed e) {
+      // it went without waiting for it, as sides before 0.5.0 do
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
   }
 
   /** {@return whether the bye went out in time} */
-  private boolean sayBye(Bye bye) throws InterruptedException {
+  private boolean sayBye(Bye bye, boolean answers) throws InterruptedException {
     if (!sendLock.tryLock(BYE_LIMIT.toMillis(), TimeUnit.MILLISECONDS)) {
       return false;
     }
     try {
       // set before the bye goes: the other side may close as soon as it has it, and the listener, told of that close
       // on another thread, must already know
-      saidUnpaired = bye.unpaired();
+      if (!answers) {
+        if (saidUnpaired) {
+          return true; // a close while the answer is awaited: the other side has its goodbye, and why
+        }
+        saidUnpaired = bye.unpaired();
+      }
       long until = System.nanoTime() + BYE_LIMIT.toNanos();
       for (byte[] part : FrameCodec.encode(bye).parts()) {
         if (state == State.CLOSED) {
@@ -504,9 +563,15 @@ public final class Session {
       }
       return true;
     } catch (ExecutionException e) {
+      if (answers) {
+        return false;
+      }
       finish("the connection failed: " + e.getCause().getMessage());
       throw new SessionClosed(closeReason);
     } catch (TimeoutException e) {
+      if (!answers) {
+        saidUnpaired = false; // before another thread's close can take it for said
+      }
       return false;
     } finally {
       sendLock.unlock();
@@ -550,11 +615,11 @@ public final class Session {
         }
         Object read = reader.readUnparsed(plaintext);
         if (read instanceof byte[] json) {
-          read = readOrRefuse(json);
+          read = awaitsAnswer() ? FrameCodec.parse(json) : readOrRefuse(json);
         }
         if (read instanceof Frame frame) {
           frame(frame);
-        } else if (read instanceof Chunk chunk) {
+        } else if (read instanceof Chunk chunk && !awaitsAnswer()) {
           if (state != State.OPEN) {
             throw new ProtocolViolation("a chunk before the hellos");
           }
@@ -580,6 +645,9 @@ public final class Session {
   /** One transport message of a session that carries bytes: bytes, their end, or one of the session's own frames. */
   private void readOfBytes(byte[] plaintext) {
     byte kind = plaintext.length == 0 ? 0 : plaintext[0];
+    if (awaitsAnswer() && kind != FrameCodec.JSON) {
+      return;
+    }
     switch (kind) {
       case FrameCodec.BYTES -> {
         requireOpen();
@@ -700,7 +768,20 @@ public final class Session {
     }
   }
 
+  /** Whether this side has said that it has unpaired, and waits only for the answer. */
+  private boolean awaitsAnswer() {
+    return saidUnpaired && closing != null;
+  }
+
   private void frame(Frame frame) {
+    if (awaitsAnswer()) {
+      if (frame instanceof Bye bye) {
+        // a side that is only stopping says bye as well: it does not know
+        unpairingAnswered.complete(bye.unpaired());
+        finish(closing);
+      }
+      return;
+    }
     switch (frame) {
       case Bye bye -> {
         byeReason = bye.reason() == null || bye.reason().isBlank() ? "the other side closed" : bye.reason();
@@ -709,6 +790,9 @@ public final class Session {
         // the handshake has proved the key: said before the hellos too, it is the pinned side that says it
         unpairedByPinnedKey = bye.unpaired() && (state == State.OPEN || verdict instanceof Pairing.Verdict.Pinned);
         otherSideSaidBye = true;
+        if (unpairedByPinnedKey) {
+          answerUnpairing(byeReason);
+        }
         finish(byeReason);
       }
       case Hello hello -> hello(hello);
@@ -958,6 +1042,7 @@ public final class Session {
       closeReason = reason;
     }
     liveness.cancel(false);
+    unpairingAnswered.complete(false);
     try {
       link.close(reason);
     } finally {

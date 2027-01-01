@@ -238,6 +238,11 @@ public final class CompatSide implements AutoCloseable {
     pairing.unpair();
   }
 
+  /** {@return whether the other side answered the unpairing; only for a side of this build} */
+  public boolean awaitUnpairingAnswered() throws Exception {
+    return connection.session.unpairingAnswered().get(20, TimeUnit.SECONDS);
+  }
+
   /** {@return whether the other side said that it unpaired} */
   public boolean otherSideUnpaired() {
     return connection.session.otherSideUnpaired();

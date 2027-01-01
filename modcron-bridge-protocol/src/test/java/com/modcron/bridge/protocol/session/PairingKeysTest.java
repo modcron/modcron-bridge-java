@@ -497,6 +497,7 @@ class PairingKeysTest {
       assertThat(away.unpairedByPinnedKey()).isTrue();
       assertThat(away.otherSideUnpaired()).as("what a bridge looks at").isFalse();
       assertThat(ending.saidUnpaired()).isTrue();
+      assertThat(ending.unpairingAnswered()).as("before its hello too").isCompletedWithValue(true);
       assertThat(ending.refusedOtherKey()).isFalse();
       assertThat(atAway.opened).isNotDone();
       assertThat(a.isPaired()).as("the host decides").isTrue();

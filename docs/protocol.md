@@ -72,6 +72,10 @@ learns it only when its connections are refused as above, and stays paired (and 
 refused key never unpairs a side, or anyone who can reach it could. A side that connects stops dialling while it has
 neither a pinned key nor a pairing code.
 
+Since library 0.5.0 a side that gets a `bye` with `unpaired` answers it with a `bye` that has `unpaired` too, and then
+closes. The side that unpaired keeps the connection open for this answer, for 2 s at most: so it knows whether the other
+side knows. An older side closes without an answer, and one that gets an answer has closed already.
+
 ## Purposes
 
 What a pairing is for is its **purpose**. It decides how its codes begin, the prologue of its handshake, what its
@@ -156,6 +160,7 @@ not know one ignores it.
 | Frame | Field | First sent by |
 |---|---|---|
 | `bye` | `unpaired` | 0.2.0 |
+| `bye` | `unpaired`, in answer to one | 0.5.0 |
 
 ## Rules
 

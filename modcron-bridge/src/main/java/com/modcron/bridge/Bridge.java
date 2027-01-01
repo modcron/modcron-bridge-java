@@ -499,7 +499,7 @@ public final class Bridge implements AutoCloseable {
     if (session != null) {
       // the keys go as the session closes (see closed), before anyone hears it is down
       unpairing = session;
-      session.closeUnpaired(unpairedHereWords());
+      sayUnpaired(session);
     }
     if (session == null || !session.saidUnpaired()) {
       pairing.unpair();
@@ -515,8 +515,15 @@ public final class Bridge implements AutoCloseable {
       openedSince = current;
     }
     if (openedSince != null && !pairing.isPinned(openedSince.otherStaticKey())) {
-      openedSince.closeUnpaired(unpairedHereWords());
+      sayUnpaired(openedSince);
     }
+  }
+
+  /** Says it and closes at once: a bridge has no use for the answer, and the other side learns it later in any case. */
+  private void sayUnpaired(Session session) {
+    String words = unpairedHereWords();
+    session.closeUnpaired(words);
+    session.close(words);
   }
 
   private String unpairedHereWords() {
@@ -709,7 +716,7 @@ public final class Bridge implements AutoCloseable {
       if (pairingEnded) {
         // never this bridge's connection, and nobody hears "up"
         if (pairing.unpaired() != null) {
-          session.closeUnpaired(unpairedHereWords());
+          sayUnpaired(session);
         } else {
           session.close(PAIRING_ENDED);
         }

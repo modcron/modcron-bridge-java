@@ -91,6 +91,106 @@ class ClosingTest {
     return new Sides(appSession, serverSession, List.of(links));
   }
 
+  /** Two paired sides, both open, that say what the test tells them to. */
+  private Sides paired(Told appTold, Told serverTold) throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    Sides sides = open(app, appTold, Duration.ZERO, server, serverTold);
+    appTold.opened.get(10, TimeUnit.SECONDS);
+    serverTold.opened.get(10, TimeUnit.SECONDS);
+    return sides;
+  }
+
+  @Test
+  void anUnpairingIsAnswered() throws Exception {
+    Told appTold = new Told();
+    Told serverTold = new Told();
+    Sides sides = paired(appTold, serverTold);
+    sides.app().closeUnpaired("unpaired by investor-site");
+    assertThat(sides.app().saidUnpaired()).isTrue();
+    assertThat(sides.app().unpairingAnswered().get(10, TimeUnit.SECONDS)).isTrue();
+    assertThat(appTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("unpaired by investor-site");
+    assertThat(serverTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("unpaired by investor-site");
+    assertThat(sides.server().otherSideUnpaired()).isTrue();
+    // the answer is none of these: each side still says who unpaired
+    assertThat(sides.server().saidUnpaired()).isFalse();
+    assertThat(sides.server().unpairingAnswered().get(10, TimeUnit.SECONDS)).isFalse();
+    assertThat(sides.app().otherSideUnpaired()).isFalse();
+    assertThat(appTold.heard).containsExactly("opened", "closed");
+    assertThat(serverTold.heard).containsExactly("opened", "closed");
+  }
+
+  /** The bye goes out into a connection whose other end is gone: nobody closes it, and nobody answers. */
+  @Test
+  void anUnpairingThatNobodyHearsIsNotAnswered() throws Exception {
+    Told appTold = new Told();
+    Sides sides = paired(appTold, new Told());
+    sides.links().forEach(link -> link.gone = true);
+    long began = System.nanoTime();
+    sides.app().closeUnpaired("unpaired by investor-site");
+    assertThat(sides.app().unpairingAnswered()).as("who unpairs does not wait").isNotDone();
+    assertThat(sides.app().saidUnpaired()).as("it went out").isTrue();
+    assertThatThrownBy(() -> sides.app().send(new Chunk(UUID.randomUUID(), 0, 0, ByteBuffer.allocate(1))))
+        .isInstanceOf(SessionClosed.class).hasMessage("unpaired by investor-site");
+    assertThat(sides.app().unpairingAnswered().get(10, TimeUnit.SECONDS)).isFalse();
+    assertThat(Duration.ofNanos(System.nanoTime() - began)).as("its time, and as much again for a slow machine")
+        .isLessThan(Duration.ofSeconds(4));
+    assertThat(appTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("unpaired by investor-site");
+  }
+
+  /** The other side closes for a reason of its own in that very moment: it drops what still comes. */
+  @Test
+  void aSideThatIsOnlyStoppingDoesNotAnswer() throws Exception {
+    Told appTold = new Told();
+    Told serverTold = new Told();
+    Sides sides = paired(appTold, serverTold);
+    // what the server says arrives late: the app does not know yet that it stops
+    sides.links().get(0).stall(Duration.ofMillis(500));
+    sides.server().close("the server is stopping");
+    sides.app().closeUnpaired("unpaired by investor-site");
+    assertThat(sides.app().saidUnpaired()).as("it went out").isTrue();
+    assertThat(sides.app().unpairingAnswered().get(10, TimeUnit.SECONDS)).isFalse();
+    assertThat(serverTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("the server is stopping");
+    assertThat(sides.server().otherSideUnpaired()).isFalse();
+  }
+
+  /** A host that stops, or has waited long enough, closes the session: it stays said, in the words it was said in. */
+  @Test
+  void aCloseEndsTheWaitForTheAnswer() throws Exception {
+    Told appTold = new Told();
+    Sides sides = paired(appTold, new Told());
+    sides.links().forEach(link -> link.gone = true);
+    sides.app().closeUnpaired("unpaired by investor-site");
+    sides.app().close("the app is stopping");
+    assertThat(sides.app().unpairingAnswered()).isCompletedWithValue(false);
+    assertThat(sides.app().saidUnpaired()).isTrue();
+    assertThat(appTold.closed).isCompletedWithValue("unpaired by investor-site");
+  }
+
+  @Test
+  void bothUnpairAtOnceAndBothKnowIt() throws Exception {
+    Told appTold = new Told();
+    Told serverTold = new Told();
+    Sides sides = paired(appTold, serverTold);
+    sides.links().forEach(link -> link.stall(Duration.ofMillis(300)));
+    CompletableFuture<Void> other = CompletableFuture.runAsync(
+        () -> sides.server().closeUnpaired("unpaired by modcron-1"), scheduler);
+    sides.app().closeUnpaired("unpaired by investor-site");
+    other.get(10, TimeUnit.SECONDS);
+    assertThat(sides.app().unpairingAnswered().get(10, TimeUnit.SECONDS)).isTrue();
+    assertThat(sides.server().unpairingAnswered().get(10, TimeUnit.SECONDS)).isTrue();
+  }
+
+  @Test
+  void aSessionThatNobodyUnpairedHasNoAnswer() throws Exception {
+    Sides sides = paired(new Told(), new Told());
+    assertThat(sides.app().unpairingAnswered()).isNotDone();
+    sides.app().close("back soon");
+    assertThat(sides.app().unpairingAnswered()).isCompletedWithValue(false);
+    assertThat(sides.server().unpairingAnswered().get(10, TimeUnit.SECONDS)).isFalse();
+  }
+
   @Test
   void theGoodbyeArrivesWhileAnotherThreadSendsChunksWithoutPause() throws Exception {
     MemoryPairing app = new MemoryPairing("investor-site");

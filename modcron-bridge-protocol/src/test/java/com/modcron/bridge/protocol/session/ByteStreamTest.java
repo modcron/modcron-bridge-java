@@ -208,6 +208,17 @@ class ByteStreamTest {
     assertThat(pipe.a().otherSideSaidBye()).isTrue();
   }
 
+  /** The side that unpairs takes no more bytes, and still gets the answer behind those that are on their way. */
+  @Test
+  void anUnpairingIsAnsweredBehindTheBytesThatStillCome() throws Exception {
+    Pipe pipe = open(BYTES, PATIENT);
+    var unused = sending(pipe.b(), some(2_000_000, 15), 16);
+    pipe.a().closeUnpaired("unpaired");
+    assertThat(pipe.a().unpairingAnswered().get(10, TimeUnit.SECONDS)).isTrue();
+    assertThat(pipe.atB().closed.get(10, TimeUnit.SECONDS)).isEqualTo("unpaired");
+    assertThat(pipe.b().unpairedByPinnedKey()).isTrue();
+  }
+
   /** Whose reader is held. */
   enum Held { CONNECTING, LISTENING, BOTH }
 
