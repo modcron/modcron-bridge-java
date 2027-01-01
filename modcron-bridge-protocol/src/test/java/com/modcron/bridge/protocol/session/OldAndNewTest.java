@@ -175,7 +175,10 @@ class OldAndNewTest {
       // whichever of them unpaired: an old side does not answer, and an answer changes nothing for it
       // (0.3.2 and 0.3.3 may put words before it, when the other side is quicker to close)
       assertThat((String) maker.call("awaitClosed")).endsWith("unpaired by the maker");
-      assertThat(maker.call("otherSideUnpaired")).isEqualTo(false);
+      if (maker == now) {
+        // an old side that has not closed yet takes the answer for an unpairing too: of the same pairing
+        assertThat(maker.call("otherSideUnpaired")).isEqualTo(false);
+      }
       assertThat(now.call("awaitUnpairingAnswered")).isEqualTo(false);
 
       connect(connecting, listening, wires);

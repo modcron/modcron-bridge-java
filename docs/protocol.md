@@ -74,7 +74,8 @@ neither a pinned key nor a pairing code.
 
 Since library 0.5.0 a side that gets a `bye` with `unpaired` answers it with a `bye` that has `unpaired` too, and then
 closes. The side that unpaired keeps the connection open for this answer, for 2 s at most: so it knows whether the other
-side knows. An older side closes without an answer, and one that gets an answer has closed already.
+side knows. An older side closes without an answer. When it unpaired itself, it has usually closed before the answer
+comes; if not, it takes the answer for an unpairing by the other side, and the pairing is over anyway.
 
 ## Purposes
 
