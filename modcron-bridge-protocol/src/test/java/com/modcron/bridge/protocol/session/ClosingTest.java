@@ -682,6 +682,7 @@ class ClosingTest {
     open(bytes(app), appTold, Duration.ZERO, bytes(server), serverTold);
     assertThat(serverTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("not wanted");
     assertThat(appTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("not wanted");
+    awaitSize(closedWithinTheCall, 1); // the listener is told of the closing before its own call is back
     assertThat(closedWithinTheCall).containsExactly(true);
     assertThat(appTold.heard).containsExactly("opened", "closed");
   }
