@@ -12,6 +12,7 @@ import java.nio.ByteBuffer;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -22,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 /** What keeps a connection, and what notices that it is gone, goes on whatever else the process is doing. */
 class StayingAliveTest {
@@ -55,7 +57,11 @@ class StayingAliveTest {
     }
 
     @Override
-    public void frame(Session session, Frame frame) {}
+    public void frame(Session session, Frame frame) {
+      if (frame instanceof Frame.Msg) {
+        bytes(session, null);
+      }
+    }
 
     @Override
     public void chunk(Session session, Chunk chunk) {}
@@ -175,6 +181,18 @@ class StayingAliveTest {
     assertThat(pair.a().heardAgo()).as("it goes on counting").isGreaterThan(atTheEnd);
     assertThat(pair.atA().heard).containsExactly("opened", "closed");
     assertThat(pair.atB().heard).containsExactly("opened", "closed");
+  }
+
+  /** Only bytes may hold the reader: a session that carries messages counts the time a listener takes as silence. */
+  @Test
+  void aMessageThatIsHeldBuysNoTime() throws Exception {
+    Pair pair = open(Purpose.MESSAGES);
+    pair.b().send(new Frame.Msg(UUID.randomUUID(), "signup", false, null, JsonNodeFactory.instance.stringNode("x"),
+        null, null, null, null, List.of()));
+    assertThat(pair.atA().holding.await(10, TimeUnit.SECONDS)).isTrue();
+    assertThat(pair.atA().closed.get(20, TimeUnit.SECONDS)).as("while it is held")
+        .startsWith("the other side is gone: nothing heard for");
+    pair.atA().letGo.countDown();
   }
 
   /** A send held back for a long time, while the other side goes on pinging: its pings do not pile up threads here. */

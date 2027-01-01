@@ -272,6 +272,29 @@ class ByteStreamTest {
     assertThat(pipe.a().otherSideSaidBye()).isFalse();
   }
 
+  /**
+   * What the connection lost while the reader was held is sent again only after a wait that has grown with the hold. So
+   * the silence after it is borne for as long, also when what had already come is read first.
+   */
+  @Test
+  void aSilenceAfterAHoldIsBorneForAsLongAsTheHoldWas() throws Exception {
+    Pipe pipe = open(BYTES, SHORT);
+    pipe.atA().hold = true;
+    CompletableFuture<Void> sent = sending(pipe.b(), some(2_000_000, 13), 14);
+    assertThat(pipe.atA().holding.await(10, TimeUnit.SECONDS)).isTrue();
+    long heldSince = System.nanoTime();
+    Thread.sleep(HELD.toMillis());
+    long heldFor = System.nanoTime() - heldSince;
+    pipe.atA().letGo.countDown();
+    long letGo = System.nanoTime();
+    sent.get(30, TimeUnit.SECONDS);
+    pipe.atA().ended.get(30, TimeUnit.SECONDS);
+    pipe.fromB().gone = true;
+    assertThat(pipe.atA().closed.get(30, TimeUnit.SECONDS)).startsWith("the other side is gone: nothing heard for");
+    assertThat(Duration.ofNanos(System.nanoTime() - letGo)).as("the hold, and the silence limit after it")
+        .isGreaterThanOrEqualTo(Duration.ofNanos(heldFor).plus(SHORT.goneAfter()));
+  }
+
   @Test
   void aSendThatWaitsEndsWhenTheOtherSideGoesSilent() throws Exception {
     Pipe pipe = open(BYTES, SHORT);
