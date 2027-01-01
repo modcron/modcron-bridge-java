@@ -17,9 +17,11 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -137,6 +139,62 @@ class ClosingTest {
     assertThat(Duration.ofNanos(System.nanoTime() - began)).as("its time, and as much again for a slow machine")
         .isLessThan(Duration.ofSeconds(4));
     assertThat(appTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("unpaired by investor-site");
+  }
+
+  /** The check for a silent side ends the session too, and gets no thread: the end after 2 s comes all the same. */
+  @Test
+  void theWaitForTheAnswerEndsAlsoWhileAnotherEndIsUnderWay() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    Told appTold = new Told();
+    Told serverTold = new Told();
+    MemoryLink[] links = MemoryLink.pair();
+    AtomicBoolean holdsTheNext = new AtomicBoolean();
+    CountDownLatch held = new CountDownLatch(1);
+    Executor executor = task -> {
+      if (holdsTheNext.compareAndSet(true, false)) {
+        held.countDown();
+      } else {
+        Thread.ofPlatform().daemon().start(task);
+      }
+    };
+    Session appSession = Session.listening(links[1], app, appTold, SessionTest.hello("investor-site", Kind.APP, 1),
+        new Timing(Duration.ofMillis(990), Duration.ofSeconds(1)), scheduler, RANDOM, executor);
+    links[0].deliverTo(appSession);
+    Session serverSession = Session.connecting(links[0], server, serverTold,
+        SessionTest.hello("modcron-1", Kind.SERVER, 1), PATIENT, scheduler, RANDOM);
+    links[1].deliverTo(serverSession);
+    appTold.opened.get(10, TimeUnit.SECONDS);
+    serverTold.opened.get(10, TimeUnit.SECONDS);
+
+    links[0].gone = true;
+    links[1].gone = true;
+    Thread.sleep(50); // so that the silence is noticed before a ping is due, which would ask for a thread too
+    appSession.closeUnpaired("unpaired by investor-site");
+    holdsTheNext.set(true);
+    assertThat(held.await(10, TimeUnit.SECONDS)).as("the check has found the other side silent").isTrue();
+    assertThat(appSession.unpairingAnswered()).as("and its end waits for a thread").isNotDone();
+    assertThat(appSession.unpairingAnswered().get(10, TimeUnit.SECONDS)).isFalse();
+    assertThat(appTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("unpaired by investor-site");
+  }
+
+  /** What was on its way when this side unpaired is nothing to its host any more. */
+  @Test
+  void whatComesWhileTheAnswerIsAwaitedIsDropped() throws Exception {
+    Told appTold = new Told() {
+      @Override
+      public void chunk(Session session, Chunk chunk) {
+        heard.add("chunk");
+      }
+    };
+    Sides sides = paired(appTold, new Told());
+    sides.links().get(0).stall(Duration.ofMillis(300));
+    sides.server().send(new Chunk(UUID.randomUUID(), 0, 0, ByteBuffer.allocate(10)));
+    sides.app().closeUnpaired("unpaired by investor-site");
+    assertThat(sides.app().unpairingAnswered().get(10, TimeUnit.SECONDS)).isTrue();
+    appTold.closed.get(10, TimeUnit.SECONDS);
+    assertThat(appTold.heard).containsExactly("opened", "closed");
   }
 
   /** The other side closes for a reason of its own in that very moment: it drops what still comes. */

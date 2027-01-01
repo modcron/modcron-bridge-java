@@ -514,8 +514,9 @@ public final class Session {
   /** Closes the session once the answer's time is over; the answer, or the end of the connection, closes it before. */
   private void closeUnlessAnswered() {
     try {
-      var unused = scheduler.schedule(() -> endApart(() -> finish(closing)), ANSWER_LIMIT.toMillis(),
-          TimeUnit.MILLISECONDS);
+      // not endApart, which leaves it out while another end is under way: that one may never get to it
+      var unused = scheduler.schedule(() -> Apart.startOrRun(executor, () -> finish(closing)),
+          ANSWER_LIMIT.toMillis(), TimeUnit.MILLISECONDS);
     } catch (RejectedExecutionException e) {
       finish(closing); // the host is stopping: nothing would close the session later
     }

@@ -212,11 +212,14 @@ class ByteStreamTest {
   @Test
   void anUnpairingIsAnsweredBehindTheBytesThatStillCome() throws Exception {
     Pipe pipe = open(BYTES, PATIENT);
+    pipe.fromB().stall(Duration.ofMillis(300));
+    pipe.b().sendBytes(ByteBuffer.wrap(some(1_000, 17)));
     var unused = sending(pipe.b(), some(2_000_000, 15), 16);
     pipe.a().closeUnpaired("unpaired");
     assertThat(pipe.a().unpairingAnswered().get(10, TimeUnit.SECONDS)).isTrue();
     assertThat(pipe.atB().closed.get(10, TimeUnit.SECONDS)).isEqualTo("unpaired");
     assertThat(pipe.b().unpairedByPinnedKey()).isTrue();
+    assertThat(pipe.atA().all()).as("they are nothing to this side's host any more").isEmpty();
   }
 
   /** Whose reader is held. */
