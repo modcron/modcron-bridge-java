@@ -62,6 +62,13 @@ public final class Session {
   private final Link link;
   /** How long an unknown key may take to say its {@code hello}: a stranger costs no more than a refused knock. */
   private static final Duration ASK_LIMIT = Duration.ofSeconds(5);
+  /**
+   * The longest time a kernel waits before it sends again what the other side has not taken (Linux, unless it is set
+   * otherwise). A reader that is held fills the connection, and its kernel may drop what still comes. The sender's
+   * kernel sends that again after waits that double, so the last of them is about as long as the hold was. Meanwhile
+   * nothing else arrives, a ping neither.
+   */
+  private static final Duration LONGEST_RESEND_WAIT = Duration.ofMinutes(2);
 
   private final Pairing pairing;
   private final Purpose purpose;
@@ -94,6 +101,8 @@ public final class Session {
   private volatile long askedNanos;
   /** Whether the listener has bytes in hand: nothing is read meanwhile, so silence says nothing of the other side. */
   private volatile boolean readerHeld;
+  /** Before this moment the other side is not gone, however long it has not been heard: see {@link #patientUntil}. */
+  private volatile long patientUntilNanos;
   /** Whether the other side has sent its last bytes (the reading thread's own). */
   private boolean otherSideEnded;
   /** Whether this side has (under {@code sendLock}). */
@@ -134,6 +143,7 @@ public final class Session {
     this.startedNanos = System.nanoTime();
     this.lastSentNanos = startedNanos;
     this.lastReceivedNanos = startedNanos;
+    this.patientUntilNanos = startedNanos;
     long tick = Math.max(20, timing.pingAfter().toMillis() / 3);
     this.liveness = scheduler.scheduleWithFixedDelay(this::checkLiveness, tick, tick, TimeUnit.MILLISECONDS);
   }
@@ -601,13 +611,25 @@ public final class Session {
 
   /** Hands bytes on; the time the listener takes is not silence of the other side, whose own count starts after it. */
   private void hand(Runnable toListener) {
+    long from = System.nanoTime();
     readerHeld = true;
     try {
       toListener.run();
     } finally {
-      lastReceivedNanos = System.nanoTime();
+      long to = System.nanoTime();
+      long until = patientUntil(from, to, timing.goneAfter().toNanos());
+      // after a long hold come short ones, with what had already arrived: they take nothing from it
+      if (until - patientUntilNanos > 0) {
+        patientUntilNanos = until;
+      }
+      lastReceivedNanos = to;
       readerHeld = false;
     }
+  }
+
+  /** {@return until when silence is borne after the listener had bytes in hand for this time} */
+  static long patientUntil(long fromNanos, long toNanos, long goneAfterNanos) {
+    return toNanos + Math.min(toNanos - fromNanos, LONGEST_RESEND_WAIT.toNanos()) + goneAfterNanos;
   }
 
   /** {@return the frame, or null when its side refused it before it was read} */
@@ -857,7 +879,7 @@ public final class Session {
       endApart(() -> close(PairingWords.notPaired(purpose, null)));
     } else if (state != State.OPEN && now - startedNanos > gone) {
       endApart(() -> finish("the handshake did not finish within " + seconds(timing.goneAfter())));
-    } else if (!readerHeld && now - lastReceivedNanos > gone) {
+    } else if (!readerHeld && now - lastReceivedNanos > gone && now - patientUntilNanos > 0) {
       endApart(() -> finish("the other side is gone: nothing heard for " + seconds(timing.goneAfter())));
     } else if (state == State.OPEN && now - lastSentNanos > timing.pingAfter().toNanos() && !sendLock.isLocked()) {
       // never written on this thread: on a link that takes nothing the ping waits, and this check must go on meanwhile

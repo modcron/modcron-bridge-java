@@ -296,6 +296,13 @@ class ByteStreamTest {
   }
 
   @Test
+  void aHoldBuysNoMoreThanTheKernelsLongestWait() {
+    long second = TimeUnit.SECONDS.toNanos(1);
+    assertThat(Session.patientUntil(5 * second, 6 * second, 45 * second)).isEqualTo((6 + 1 + 45) * second);
+    assertThat(Session.patientUntil(5 * second, 605 * second, 45 * second)).isEqualTo((605 + 120 + 45) * second);
+  }
+
+  @Test
   void aSendThatWaitsEndsWhenTheOtherSideGoesSilent() throws Exception {
     Pipe pipe = open(BYTES, SHORT);
     pipe.atB().hold = true;
