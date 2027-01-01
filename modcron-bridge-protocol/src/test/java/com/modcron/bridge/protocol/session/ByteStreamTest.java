@@ -296,8 +296,9 @@ class ByteStreamTest {
   }
 
   @Test
-  void aHoldBuysNoMoreThanTheKernelsLongestWait() {
+  void aHoldBuysItsLengthAndNoMoreThanTheKernelsLongestWait() {
     long second = TimeUnit.SECONDS.toNanos(1);
+    assertThat(Session.patientUntil(5 * second, 5 * second, 45 * second)).as("no hold").isEqualTo((5 + 45) * second);
     assertThat(Session.patientUntil(5 * second, 6 * second, 45 * second)).isEqualTo((6 + 1 + 45) * second);
     assertThat(Session.patientUntil(5 * second, 605 * second, 45 * second)).isEqualTo((605 + 120 + 45) * second);
   }
