@@ -66,7 +66,7 @@ public final class Session {
    * The longest time a kernel waits before it sends again what the other side has not taken (Linux, unless it is set
    * otherwise). A reader that is held fills the connection, and its kernel may drop what still comes. The sender's
    * kernel sends that again after waits that double, so the last of them is about as long as the hold was. Meanwhile
-   * nothing else arrives, a ping neither.
+   * nothing else arrives, not even a ping.
    */
   private static final Duration LONGEST_RESEND_WAIT = Duration.ofMinutes(2);
 
@@ -101,7 +101,10 @@ public final class Session {
   private volatile long askedNanos;
   /** Whether the listener has bytes in hand: nothing is read meanwhile, so silence says nothing of the other side. */
   private volatile boolean readerHeld;
-  /** Before this moment the other side is not gone, however long it has not been heard: see {@link #patientUntil}. */
+  /**
+   * Before this moment the other side is not taken as gone, however long nothing has come from it: see
+   * {@link #patientUntil}.
+   */
   private volatile long patientUntilNanos;
   /** Whether the other side has sent its last bytes (the reading thread's own). */
   private boolean otherSideEnded;
@@ -627,7 +630,7 @@ public final class Session {
     }
   }
 
-  /** {@return until when silence is borne after the listener had bytes in hand for this time} */
+  /** {@return until when a silence is waited out after the listener had bytes in hand for this time} */
   static long patientUntil(long fromNanos, long toNanos, long goneAfterNanos) {
     return toNanos + Math.min(toNanos - fromNanos, LONGEST_RESEND_WAIT.toNanos()) + goneAfterNanos;
   }
