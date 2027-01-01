@@ -21,8 +21,9 @@
 
   <profiles>
     <!-- released protocol jars, copied: 0.1.0 for the test that a 0.1.0 side ignores a compatible addition, 0.3.2,
-         0.3.3 and 0.4.0 for the tests of old and new sides across a connection. They have this module's coordinates, so they
-         cannot be dependencies, and while this build has the version of one of them that test would get this build's. Not under -Dpublish, which compiles no tests. -->
+         0.3.3 and 0.4.0 for the tests of old and new sides across a connection. They have this module's coordinates,
+         so they cannot be dependencies, and while this build has the version of one of them that test would get this
+         build's. Not under -Dpublish, which compiles no tests. -->
     <profile>
       <id>released-protocol</id>
       <activation>
