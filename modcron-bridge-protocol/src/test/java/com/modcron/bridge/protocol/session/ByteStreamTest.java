@@ -274,10 +274,10 @@ class ByteStreamTest {
 
   /**
    * What the connection lost while the reader was held is sent again only after a wait that has grown with the hold. So
-   * the silence after it is borne for as long, also when what had already come is read first.
+   * the silence after it is waited out for as long, also when what had already come is read first.
    */
   @Test
-  void aSilenceAfterAHoldIsBorneForAsLongAsTheHoldWas() throws Exception {
+  void aSilenceAfterAHoldIsWaitedOutForAsLongAsTheHoldWas() throws Exception {
     Pipe pipe = open(BYTES, SHORT);
     pipe.atA().hold = true;
     CompletableFuture<Void> sent = sending(pipe.b(), some(2_000_000, 13), 14);

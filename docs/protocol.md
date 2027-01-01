@@ -223,8 +223,9 @@ unknown, as they are to every side before library 0.4.0.
 - `maxMessageBytes` and `windowBytes` of the `hello` mean nothing here.
 - **No window.** A receiver that is not ready stops reading the connection, which holds back the sender.
 - **Liveness** is as above, with two differences. A receiver does not count the time in which it does not read as
-  silence: its 45 s begin when it reads again. Since library 0.4.1 it then waits as much longer for the other side to
-  send anything, at most 120 s: what the kernel dropped while it did not read is sent again only after waits that grow
-  with that time, and 120 s is the longest such wait of Linux unless it is set otherwise. A sender whose bytes are not
-  taken waits for as long as it hears the other side. So a side sends its `ping`s also while it does not read.
+  silence: its 45 s begin when it reads again. Since library 0.4.1 it then waits longer, by the length of that time,
+  for the other side to send anything, at most 120 s longer: what the kernel dropped while it did not read is sent
+  again only after waits that grow with that time, and 120 s is the longest such wait of Linux unless it is set
+  otherwise. A sender whose bytes are not taken waits for as long as it hears the other side. So a side sends its
+  `ping`s also while it does not read.
 - **The end.** A `bye` ends the session on purpose; a connection that ends without one was lost.
