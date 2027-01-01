@@ -315,7 +315,7 @@ public final class Session {
    * {@code unpaired} went out, set before the listener hears that the session closed, on whichever thread it hears
    * it: the side forgets its keys then, after the other side was told. False again when the {@code bye} could not be
    * sent. It says that the {@code bye} went out, not that the other side read it: one sent into a connection that is
-   * just being lost may never be heard; {@link #unpairingAnswered()} says whether it was. True also when a pairing
+   * just being lost may not arrive; {@link #unpairingAnswered()} says whether it did. True also when a pairing
    * ended here earlier was said to the other side as its connection was refused
    * ({@link PairingKeys#endHere(String)}).
    */
@@ -327,8 +327,8 @@ public final class Session {
    * {@return completes with whether the other side has answered that it knows of the unpairing} True only when its
    * answer came. False when the session is over without one: this side did not say it, the connection was lost, 2
    * seconds have passed, or the other side is of a version before 0.5.0, which does not answer. Then the other side may
-   * not know it, and a host that keeps what it has to say goes on keeping it. Complete before the listener hears that
-   * the session closed.
+   * not know it, and a host that keeps what it has to say goes on keeping it. Complete before the listener is told
+   * that the session closed.
    */
   public CompletableFuture<Boolean> unpairingAnswered() {
     return unpairingAnswered.copy();
@@ -470,7 +470,7 @@ public final class Session {
    * the other side unpairs too, and closes the link. Said only over an open session; otherwise as
    * {@link #close(String)}. When the {@code bye} is left out, {@link #saidUnpaired()} is false, and the other side
    * learns that it was unpaired only when its next connection is refused. This does not wait for the other side's
-   * answer: the session closes, and the listener hears it, when the answer comes, or after 2 seconds without one
+   * answer: the session closes, and the listener is told, when the answer comes, or after 2 seconds without one
    * ({@link #unpairingAnswered()}). Until then nothing can be sent, and what else arrives is dropped.
    * {@link #close(String)} closes it at once.
    *
