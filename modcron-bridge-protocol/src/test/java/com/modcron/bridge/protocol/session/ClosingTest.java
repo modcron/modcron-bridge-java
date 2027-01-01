@@ -24,6 +24,8 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -207,6 +209,95 @@ class ClosingTest {
     assertThat(sides.app().unpairingAnswered().get(10, TimeUnit.SECONDS)).isTrue();
     appTold.closed.get(10, TimeUnit.SECONDS);
     assertThat(appTold.heard).containsExactly("opened", "closed");
+  }
+
+  /** A host that has no room for messages is not asked about the answer: it is no message. */
+  @Test
+  void theAnswerIsReadWithoutAskingTheHost() throws Exception {
+    AtomicBoolean asked = new AtomicBoolean();
+    AtomicBoolean full = new AtomicBoolean();
+    Told appTold = new Told() {
+      @Override
+      public Refusal beforeRead(Session session, byte[] json) {
+        asked.set(full.get());
+        return full.get() ? new Refusal(Frame.Result.BUSY, "no room") : null;
+      }
+    };
+    Sides sides = paired(appTold, new Told());
+    full.set(true);
+    sides.app().closeUnpaired("unpaired by investor-site");
+    assertThat(sides.app().unpairingAnswered().get(10, TimeUnit.SECONDS)).isTrue();
+    assertThat(asked).isFalse();
+  }
+
+  /** One send of this side is under way and another waits behind it as the other side unpairs: only the answer goes. */
+  @Test
+  void aSendThatWaitsAsTheOtherSideUnpairsDoesNotGoBeforeTheAnswer() throws Exception {
+    MemoryPairing app = new MemoryPairing("investor-site");
+    MemoryPairing server = new MemoryPairing("modcron-1");
+    server.paste(app.make(null));
+    AtomicReference<CompletableFuture<Void>> held = new AtomicReference<>();
+    CountDownLatch underWay = new CountDownLatch(1);
+    AtomicInteger sends = new AtomicInteger();
+    MemoryLink[] links = MemoryLink.pair();
+    AtomicReference<Thread> reader = new AtomicReference<>();
+    Told appTold = new Told() {
+      @Override
+      public Refusal beforeRead(Session session, byte[] json) {
+        reader.set(Thread.currentThread());
+        return null;
+      }
+    };
+    Session listening = Session.listening(new Link() {
+      @Override
+      public CompletableFuture<Void> send(ByteBuffer message) {
+        sends.incrementAndGet();
+        CompletableFuture<Void> hold = held.getAndSet(null);
+        CompletableFuture<Void> sent = links[1].send(message);
+        if (hold == null) {
+          return sent;
+        }
+        underWay.countDown();
+        return hold;
+      }
+
+      @Override
+      public void close(String reason) {
+        links[1].close(reason);
+      }
+    }, app, appTold, SessionTest.hello("investor-site", Kind.APP, 1), PATIENT, scheduler, RANDOM);
+    links[0].deliverTo(listening);
+    Told serverTold = new Told();
+    Session unpairing = Session.connecting(links[0], server, serverTold,
+        SessionTest.hello("modcron-1", Kind.SERVER, 1), PATIENT, scheduler, RANDOM);
+    links[1].deliverTo(unpairing);
+    appTold.opened.get(10, TimeUnit.SECONDS);
+    serverTold.opened.get(10, TimeUnit.SECONDS);
+
+    CompletableFuture<Void> first = new CompletableFuture<>();
+    held.set(first);
+    Thread sending = Thread.ofPlatform().daemon().start(() -> listening.send(new Frame.Withdraw(UUID.randomUUID())));
+    assertThat(underWay.await(10, TimeUnit.SECONDS)).isTrue();
+    CompletableFuture<String> second = new CompletableFuture<>();
+    Thread waiting = Thread.ofPlatform().daemon().start(() -> {
+      try {
+        listening.send(new Frame.Withdraw(UUID.randomUUID()));
+        second.complete("sent");
+      } catch (SessionClosed e) {
+        second.complete(e.getMessage());
+      }
+    });
+    awaitState(waiting, Thread.State.WAITING);
+    int before = sends.get();
+    unpairing.closeUnpaired("unpaired by modcron-1");
+    awaitState(reader.get(), Thread.State.TIMED_WAITING);
+    first.complete(null);
+
+    assertThat(second.get(10, TimeUnit.SECONDS)).isEqualTo("unpaired by modcron-1");
+    assertThat(unpairing.unpairingAnswered().get(10, TimeUnit.SECONDS)).isTrue();
+    appTold.closed.get(10, TimeUnit.SECONDS);
+    assertThat(sends.get() - before).as("messages after the other side unpaired: the answer").isEqualTo(1);
+    sending.join(10_000);
   }
 
   /** The other side closes for a reason of its own in that very moment: it drops what still comes. */

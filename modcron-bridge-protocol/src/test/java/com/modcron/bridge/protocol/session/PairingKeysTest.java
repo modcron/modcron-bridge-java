@@ -271,6 +271,7 @@ class PairingKeysTest {
       assertThat(pair.atA().closed.get(10, TimeUnit.SECONDS)).isEqualTo("Ended on 'modcron-x'");
       assertThat(pair.a().otherSideSaidBye()).isTrue();
       assertThat(pair.a().unpairedByPinnedKey()).as("said by a stranger, paired: %s", before).isFalse();
+      assertThat(pair.b().unpairingAnswered().get(10, TimeUnit.SECONDS)).as("nor is it answered").isFalse();
       assertThat(keys.isPaired()).isEqualTo(before);
     }
   }

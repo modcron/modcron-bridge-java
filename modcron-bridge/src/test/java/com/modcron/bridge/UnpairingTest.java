@@ -131,6 +131,24 @@ class UnpairingTest {
     assertThat(app.status().reason()).isEqualTo("Unpaired here: make a new pairing code to pair again");
   }
 
+  /** The other side gets nothing yet, so it cannot answer: the connection is closed as soon as it has opened. */
+  @Test
+  void aConnectionThatOpensAfterTheUnpairIsClosedWithoutWaitingForAnAnswer() throws Exception {
+    pairWithAStandInThatTakesNothing();
+    CountDownLatch goOn = new CountDownLatch(1);
+    java.util.concurrent.CompletableFuture<String> closedWith = new java.util.concurrent.CompletableFuture<>();
+    wire.beforeAppReadsHello(() -> {
+      app.unpair();
+      wire.holdTowardsStandInUntil(() -> goOn.getCount() == 0);
+    });
+    wire.afterAppReadsHello(() -> closedWith.complete(String.valueOf(wire.heldConnectionClosedByApp())));
+    wire.cut();
+    assertThat(closedWith.get(10, java.util.concurrent.TimeUnit.SECONDS))
+        .isEqualTo("unpaired by test-app: make a new pairing code to pair again");
+    goOn.countDown();
+    awaitUnpairedAndTheOtherSideKnows();
+  }
+
   /** As above, on the connection that would have paired an app into which the code was pasted. */
   @Test
   void anAppThatUnpairsWhileThePastedCodeIsPairingStaysUnpaired() throws Exception {
@@ -230,13 +248,21 @@ class UnpairingTest {
     // never done: the bye on the dead connection takes as long as the app allows it, about a second
     wire.holdAppDeadSendsUntil(() -> false);
     AtomicReference<Thread> unpairing = new AtomicReference<>();
+    CountDownLatch goOn = new CountDownLatch(1);
+    CountDownLatch read = new CountDownLatch(1);
     wire.beforeAppReadsHello(() -> {
       unpairing.set(Thread.ofPlatform().start(app::unpair));
       awaitCondition(wire::appDeadSendHeld);
+      wire.holdTowardsStandInUntil(() -> goOn.getCount() == 0);
     });
+    wire.afterAppReadsHello(read::countDown);
     wire.halfCut(false, 20);
     awaitTrue(() -> unpairing.get() != null);
     awaitEnd(unpairing.get());
+    assertThat(read.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+    assertThat(wire.heldConnectionClosedByApp()).as("closed without waiting for an answer, which cannot come yet")
+        .isEqualTo("unpaired by test-app: make a new pairing code to pair again");
+    goOn.countDown();
     awaitUnpairedAndTheOtherSideKnows();
     assertThat(wire.heldConnectionClosedByApp())
         .isEqualTo("unpaired by test-app: make a new pairing code to pair again");

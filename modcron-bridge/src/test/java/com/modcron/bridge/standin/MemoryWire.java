@@ -42,6 +42,8 @@ public final class MemoryWire implements Wire {
   private volatile Pipe heldPipe;
   /** For a test: run on the next connection just before its last handshake step, the other side's hello, is read. */
   private volatile Runnable beforeAppReadsHello;
+  /** For a test: run on that connection as soon as the app has read that hello. */
+  private volatile Runnable afterAppReadsHello;
 
   /**
    * Makes a wire.
@@ -237,6 +239,26 @@ public final class MemoryWire implements Wire {
    */
   public void beforeAppReadsHello(Runnable what) {
     beforeAppReadsHello = what;
+  }
+
+  /**
+   * For a test: on the connection that {@link #beforeAppReadsHello} is for, runs this on the app's reading thread as
+   * soon as the app is back from reading the {@code hello}.
+   *
+   * @param what what to run, once
+   */
+  public void afterAppReadsHello(Runnable what) {
+    afterAppReadsHello = what;
+  }
+
+  /**
+   * For a test, on the connection that {@link #beforeAppReadsHello} is for: from now on the stand-in gets nothing of
+   * it, and so answers nothing, until {@code when} holds (at most 10 s).
+   *
+   * @param when what must hold before the stand-in hears anything more
+   */
+  public void holdTowardsStandInUntil(java.util.function.BooleanSupplier when) {
+    heldPipe.toStandIn.delivery.execute(() -> await(when));
   }
 
   /** {@return whether the connection asked for by {@link #holdTowardsAppUntil} has been made, and is held} */
@@ -461,6 +483,10 @@ public final class MemoryWire implements Wire {
                 beforeHello.run();
               }
               far.received(copy);
+              Runnable after = afterAppReadsHello;
+              if (towardsApp && handedToApp == 3 && beforeHello != null && after != null) {
+                after.run();
+              }
             }
           });
           return CompletableFuture.completedFuture(null);
