@@ -1,6 +1,6 @@
 # Modcron Bridge for Java
 
-**Released: 0.4.0, a beta.** New here, or an AI agent joining an app to Modcron? Start with
+**Released: 0.4.1, a beta.** New here, or an AI agent joining an app to Modcron? Start with
 [HOWTO-AGENTS.md](HOWTO-AGENTS.md): a step-by-step guide from nothing to a working bridge.
 
 How far it has been tried:
@@ -36,7 +36,7 @@ have.
 <dependency>
   <groupId>com.modcron</groupId>
   <artifactId>modcron-bridge-spring-boot-starter</artifactId>
-  <version>0.4.0</version>
+  <version>0.4.1</version>
 </dependency>
 ```
 
@@ -182,6 +182,10 @@ protocol module):
 
 ## Changes
 
+- **0.4.1:** a fix for sessions that carry bytes (the `modcron-bridge-protocol` library). After a receiver stopped
+  reading for a while, it now waits longer for the other side to send anything: by the length of that time, at most
+  120 s longer. Before, it could end the session as if the other side were gone while the other side's bytes were
+  still on their way again. Sessions that carry messages are not changed, so apps built on them are not affected.
 - **0.4.0:** closing in order, and additions to the protocol module.
   - The goodbye that says why a side closes, or that it has unpaired, now reaches the other side also while this side
     is sending chunk after chunk. Before, it could be left out when sending took more than 1
