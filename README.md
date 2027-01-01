@@ -1,6 +1,6 @@
 # Modcron Bridge for Java
 
-**Released: 0.4.1, a beta.** New here, or an AI agent joining an app to Modcron? Start with
+**Released: 0.5.0, a beta.** New here, or an AI agent joining an app to Modcron? Start with
 [HOWTO-AGENTS.md](HOWTO-AGENTS.md): a step-by-step guide from nothing to a working bridge.
 
 How far it has been tried:
@@ -36,7 +36,7 @@ have.
 <dependency>
   <groupId>com.modcron</groupId>
   <artifactId>modcron-bridge-spring-boot-starter</artifactId>
-  <version>0.4.1</version>
+  <version>0.5.0</version>
 </dependency>
 ```
 
@@ -182,6 +182,14 @@ protocol module):
 
 ## Changes
 
+- **0.5.0:** an unpairing that is answered.
+  - A side that gets a goodbye saying the other side has unpaired now answers it with the same, and then closes.
+    New in the `modcron-bridge-protocol` library: `Session.unpairingAnswered()` says whether that answer came, within
+    2 s at most, so that the side that unpaired knows whether the other side knows. `closeUnpaired` still returns at
+    once. An older side closes without an answer.
+  - An app's `unpair()` is unchanged: it closes right after saying it.
+  - The reason a session ends when the other side is silent now reads "the other side is gone: nothing came for …".
+    Code that compares that text must change.
 - **0.4.1:** a fix for sessions that carry bytes (the `modcron-bridge-protocol` library). After a receiver stopped
   reading for a while, it now waits longer for the other side to send anything: by the length of that time, at most
   120 s longer. Before, it could end the session as if the other side were gone while the other side's bytes were
