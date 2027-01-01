@@ -172,10 +172,10 @@ class OldAndNewTest {
       maker.call("unpair", "unpaired by the maker");
       assertThat(paster.call("awaitClosed")).isEqualTo("unpaired by the maker");
       assertThat(paster.call("otherSideUnpaired")).isEqualTo(true);
-      // whichever of them unpaired: an old side does not answer, and an answer changes nothing for it
+      // whichever of them unpaired: an old side does not answer
       // (0.3.2 and 0.3.3 may put words before it, when the other side is quicker to close)
       assertThat((String) maker.call("awaitClosed")).endsWith("unpaired by the maker");
-      if (maker == now) {
+      if (!oldMakes) {
         // an old side that has not closed yet takes the answer for an unpairing too: of the same pairing
         assertThat(maker.call("otherSideUnpaired")).isEqualTo(false);
       }
