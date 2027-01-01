@@ -443,9 +443,9 @@ class SessionTest {
     pair.links().get(0).muted = true;
     pair.links().get(1).muted = true;
     assertThat(pair.connectingSide().closed.get(5, TimeUnit.SECONDS))
-        .contains("the other side is gone: nothing heard for 800 ms");
+        .contains("the other side is gone: nothing came for 800 ms");
     assertThat(pair.listeningSide().closed.get(5, TimeUnit.SECONDS))
-        .contains("the other side is gone: nothing heard for 800 ms");
+        .contains("the other side is gone: nothing came for 800 ms");
   }
 
   @Test
@@ -461,7 +461,7 @@ class SessionTest {
     pair.links().get(0).gone = true;
     pair.links().get(1).stuck = true;
     assertThat(pair.listeningSide().closed.get(15, TimeUnit.SECONDS))
-        .isEqualTo("the other side is gone: nothing heard for 4 s");
+        .isEqualTo("the other side is gone: nothing came for 4 s");
   }
 
   @Test

@@ -154,7 +154,7 @@ class StayingAliveTest {
     assertThat(pair.atA().closed.get(20, TimeUnit.SECONDS)).isNotNull();
     assertThat(pair.atB().closed.get(20, TimeUnit.SECONDS)).isNotNull();
     assertThat(List.of(pair.atA().closed.get(), pair.atB().closed.get())).anyMatch(
-        reason -> reason.startsWith("the other side is gone: nothing heard for"));
+        reason -> reason.startsWith("the other side is gone: nothing came for"));
   }
 
   /** A stall shorter than the silence limit is nothing; a longer one ends the session, told once on each side. */
@@ -173,8 +173,8 @@ class StayingAliveTest {
 
     pair.fromA().gone = true;
     pair.fromB().gone = true;
-    assertThat(pair.atA().closed.get(20, TimeUnit.SECONDS)).startsWith("the other side is gone: nothing heard for");
-    assertThat(pair.atB().closed.get(20, TimeUnit.SECONDS)).startsWith("the other side is gone: nothing heard for");
+    assertThat(pair.atA().closed.get(20, TimeUnit.SECONDS)).startsWith("the other side is gone: nothing came for");
+    assertThat(pair.atB().closed.get(20, TimeUnit.SECONDS)).startsWith("the other side is gone: nothing came for");
     Duration atTheEnd = pair.a().heardAgo();
     assertThat(atTheEnd).as("counted from when it was last heard").isGreaterThanOrEqualTo(SHORT.goneAfter());
     Thread.sleep(200);
@@ -191,7 +191,7 @@ class StayingAliveTest {
         null, null, null, null, List.of()));
     assertThat(pair.atA().holding.await(10, TimeUnit.SECONDS)).isTrue();
     assertThat(pair.atA().closed.get(20, TimeUnit.SECONDS)).as("while it is held")
-        .startsWith("the other side is gone: nothing heard for");
+        .startsWith("the other side is gone: nothing came for");
     pair.atA().letGo.countDown();
   }
 

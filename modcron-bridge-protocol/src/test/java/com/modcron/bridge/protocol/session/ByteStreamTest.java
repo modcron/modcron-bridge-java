@@ -279,7 +279,7 @@ class ByteStreamTest {
     assertThat(pipe.b().isOpen()).isTrue();
     // and a side that is gone is noticed
     pipe.fromB().gone = true;
-    assertThat(pipe.atA().closed.get(20, TimeUnit.SECONDS)).startsWith("the other side is gone: nothing heard for");
+    assertThat(pipe.atA().closed.get(20, TimeUnit.SECONDS)).startsWith("the other side is gone: nothing came for");
     assertThat(pipe.a().otherSideSaidBye()).isFalse();
   }
 
@@ -301,7 +301,7 @@ class ByteStreamTest {
     sent.get(30, TimeUnit.SECONDS);
     pipe.atA().ended.get(30, TimeUnit.SECONDS);
     pipe.fromB().gone = true;
-    assertThat(pipe.atA().closed.get(30, TimeUnit.SECONDS)).startsWith("the other side is gone: nothing heard for");
+    assertThat(pipe.atA().closed.get(30, TimeUnit.SECONDS)).startsWith("the other side is gone: nothing came for");
     assertThat(Duration.ofNanos(System.nanoTime() - letGo)).as("the hold, and the silence limit after it")
         .isGreaterThanOrEqualTo(Duration.ofNanos(heldFor).plus(SHORT.goneAfter()));
   }
@@ -321,7 +321,7 @@ class ByteStreamTest {
     CompletableFuture<Void> sent = sending(pipe.a(), some(2_000_000, 9), 10);
     assertThat(pipe.atB().holding.await(10, TimeUnit.SECONDS)).isTrue();
     pipe.fromB().gone = true;
-    assertThat(pipe.atA().closed.get(20, TimeUnit.SECONDS)).startsWith("the other side is gone: nothing heard for");
+    assertThat(pipe.atA().closed.get(20, TimeUnit.SECONDS)).startsWith("the other side is gone: nothing came for");
     assertThatThrownBy(() -> sent.get(20, TimeUnit.SECONDS)).isInstanceOf(ExecutionException.class)
         .hasCauseInstanceOf(SessionClosed.class);
     pipe.atB().letGo.countDown();

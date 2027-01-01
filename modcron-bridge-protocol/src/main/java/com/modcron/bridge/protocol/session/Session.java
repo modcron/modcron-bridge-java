@@ -967,7 +967,7 @@ public final class Session {
     } else if (state != State.OPEN && now - startedNanos > gone) {
       endApart(() -> finish("the handshake did not finish within " + seconds(timing.goneAfter())));
     } else if (!readerHeld && now - lastReceivedNanos > gone && now - patientUntilNanos > 0) {
-      endApart(() -> finish("the other side is gone: nothing heard for " + seconds(timing.goneAfter())));
+      endApart(() -> finish("the other side is gone: nothing came for " + seconds(timing.goneAfter())));
     } else if (state == State.OPEN && now - lastSentNanos > timing.pingAfter().toNanos() && !sendLock.isLocked()) {
       // never written on this thread: on a link that takes nothing the ping waits, and this check must go on meanwhile
       // to notice the silence
