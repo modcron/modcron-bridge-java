@@ -20,6 +20,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
@@ -141,7 +143,10 @@ class ClosingTest {
     assertThat(appTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("unpaired by investor-site");
   }
 
-  /** The check for a silent side ends the session too, and gets no thread: the end after 2 s comes all the same. */
+  /**
+   * The check for a silent side ends the session too, and what it starts gets no thread: the end of the wait comes all
+   * the same. Both are on one clock with one thread, so the check has been there before, however slow the machine is.
+   */
   @Test
   void theWaitForTheAnswerEndsAlsoWhileAnotherEndIsUnderWay() throws Exception {
     MemoryPairing app = new MemoryPairing("investor-site");
@@ -150,33 +155,40 @@ class ClosingTest {
     Told appTold = new Told();
     Told serverTold = new Told();
     MemoryLink[] links = MemoryLink.pair();
-    AtomicBoolean holdsTheNext = new AtomicBoolean();
-    CountDownLatch held = new CountDownLatch(1);
+    AtomicBoolean waitIsOver = new AtomicBoolean();
+    ScheduledExecutorService clock = new ScheduledThreadPoolExecutor(1, task -> new Thread(task, "clock")) {
+      @Override
+      public ScheduledFuture<?> schedule(Runnable task, long delay, TimeUnit unit) {
+        // the check is scheduled with a fixed delay: only the end of the wait comes by here
+        return super.schedule(() -> {
+          waitIsOver.set(true);
+          task.run();
+        }, delay, unit);
+      }
+    };
     Executor executor = task -> {
-      if (holdsTheNext.compareAndSet(true, false)) {
-        held.countDown();
-      } else {
+      if (waitIsOver.get() || !Thread.currentThread().getName().equals("clock")) {
         Thread.ofPlatform().daemon().start(task);
       }
     };
-    Session appSession = Session.listening(links[1], app, appTold, SessionTest.hello("investor-site", Kind.APP, 1),
-        new Timing(Duration.ofMillis(990), Duration.ofSeconds(1)), scheduler, RANDOM, executor);
-    links[0].deliverTo(appSession);
-    Session serverSession = Session.connecting(links[0], server, serverTold,
-        SessionTest.hello("modcron-1", Kind.SERVER, 1), PATIENT, scheduler, RANDOM);
-    links[1].deliverTo(serverSession);
-    appTold.opened.get(10, TimeUnit.SECONDS);
-    serverTold.opened.get(10, TimeUnit.SECONDS);
+    try {
+      Session appSession = Session.listening(links[1], app, appTold, SessionTest.hello("investor-site", Kind.APP, 1),
+          new Timing(Duration.ofMillis(300), Duration.ofSeconds(1)), clock, RANDOM, executor);
+      links[0].deliverTo(appSession);
+      Session serverSession = Session.connecting(links[0], server, serverTold,
+          SessionTest.hello("modcron-1", Kind.SERVER, 1), PATIENT, scheduler, RANDOM);
+      links[1].deliverTo(serverSession);
+      appTold.opened.get(10, TimeUnit.SECONDS);
+      serverTold.opened.get(10, TimeUnit.SECONDS);
 
-    links[0].gone = true;
-    links[1].gone = true;
-    Thread.sleep(50); // so that the silence is noticed before a ping is due, which would ask for a thread too
-    appSession.closeUnpaired("unpaired by investor-site");
-    holdsTheNext.set(true);
-    assertThat(held.await(10, TimeUnit.SECONDS)).as("the check has found the other side silent").isTrue();
-    assertThat(appSession.unpairingAnswered()).as("and its end waits for a thread").isNotDone();
-    assertThat(appSession.unpairingAnswered().get(10, TimeUnit.SECONDS)).isFalse();
-    assertThat(appTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("unpaired by investor-site");
+      links[0].gone = true;
+      links[1].gone = true;
+      appSession.closeUnpaired("unpaired by investor-site");
+      assertThat(appSession.unpairingAnswered().get(20, TimeUnit.SECONDS)).isFalse();
+      assertThat(appTold.closed.get(10, TimeUnit.SECONDS)).isEqualTo("unpaired by investor-site");
+    } finally {
+      clock.shutdownNow();
+    }
   }
 
   /** What was on its way when this side unpaired is nothing to its host any more. */
